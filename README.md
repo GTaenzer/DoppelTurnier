@@ -1,3 +1,5 @@
+(eine kleine Übung in spec-driven development ;-) )
+
 # Doppelturnier
 
 A single page app to run a mixed doubles tournament (for example table tennis). It is one HTML file, runs in the browser without a server and needs no installation. The user interface is in German.
