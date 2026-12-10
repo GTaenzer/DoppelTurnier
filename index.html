@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+<title>Weihnachts Doppel Turnier</title>
+<style>
+  :root { --bg:#f5f6f8; --panel:#fff; --line:#d9dce1; --ink:#1d2430; --accent:#1b5fd1; --muted:#6a7380;
+          --ok-bg:#e3f4e6; --ok-line:#2e7d32; --ok-ink:#14501f; --bad-bg:#fde8e8; --bad-line:#c62828; --bad-ink:#7a1212; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; color:var(--ink); background:var(--bg); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:.75rem; padding:.6rem 1rem; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:1rem; margin:0; flex:1; }
+  button { font:inherit; padding:.4rem .8rem; border:1px solid var(--line); background:var(--panel); border-radius:6px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .layout { flex:1; display:flex; min-height:0; }
+  nav { width:230px; flex:none; background:var(--panel); border-right:1px solid var(--line); padding:.5rem; overflow:auto; }
+  nav button { display:block; width:100%; text-align:left; margin-bottom:.3rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  nav button.done { background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok-ink); }
+  nav button.open { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad-ink); }
+  nav button[aria-current="page"] { font-weight:700; box-shadow:0 0 0 2px var(--accent); }
+  nav button.plain[aria-current="page"] { background:var(--accent); color:#fff; border-color:var(--accent); }
+  main { flex:1; padding:1.25rem; overflow:auto; }
+  section { max-width:900px; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1rem 1.25rem; margin-bottom:1rem; }
+  section h2 { margin-top:0; }
+  section h3 { margin:1.25rem 0 .4rem; }
+  label { display:block; margin:.75rem 0 .25rem; font-weight:600; }
+  input[type=text], textarea { width:100%; font:inherit; padding:.45rem .6rem; border:1px solid var(--line); border-radius:6px; }
+  textarea { min-height:14rem; resize:vertical; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  .info { margin-top:1rem; padding:.6rem .9rem; border:1px solid var(--line); border-radius:6px; background:#fafbfc; }
+  .info p { margin:.25rem 0; }
+  .err { color:#b3261e; }
+  .muted { color:var(--muted); }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:.35rem .5rem; border-bottom:1px solid var(--line); text-align:left; }
+  th { font-size:.85rem; color:var(--muted); font-weight:600; }
+  td.num, th.num { text-align:right; }
+  .match td.team { width:34%; }
+  .match td.res { white-space:nowrap; text-align:center; }
+  input.score { width:4.5rem; text-align:center; padding:.3rem; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  .rest { margin-top:.75rem; }
+  .row { display:flex; gap:.5rem; align-items:center; }
+  #status { font-size:.85rem; color:var(--muted); }
+  #status.error { color:#b3261e; }
+  @media (max-width: 700px) { .cols { grid-template-columns:1fr; } nav { width:150px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="appTitle">Weihnachts Doppel Turnier</h1>
+  <span id="status" role="status"></span>
+  <button id="btnDownload" class="primary" type="button">Zustand herunterladen</button>
+  <button id="btnUpload" type="button">Zustand hochladen</button>
+  <input id="fileInput" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden>
+</header>
+<div class="layout">
+  <nav id="nav" aria-label="Seiten"></nav>
+  <main id="main"></main>
+</div>
+
+<script>
+'use strict';
+
+// ===== PURE-BEGIN (no DOM access below until PURE-END) =====
+
+// ---------- constants ----------
+const STATE_VERSION = 2;
+const MAX_FILE_BYTES = 1024 * 1024;   // 1 MiB upload limit
+const MAX_NAME = 40, MAX_TITLE = 120, MAX_SCORE = 999, MAX_SEED = 9999;
+const MAX_LIST_LINES = 200, MAX_RESULT_LINES = 5000;
+// localStorage is per origin; under file:// some browsers share one origin for
+// all local files, so the path is part of the key.
+const STORAGE_KEY = 'turnier-state:' + location.pathname;
+const DEFAULT_TITLE = 'Weihnachts Doppel Turnier';
+
+// ---------- state ----------
+// groupA / groupB: arrays of names; results: Map(matchKey -> {t1, t2, s1, s2})
+// where t1/t2 are the canonical team strings and s1/s2 their scores (or null).
+function defaultState() {
+  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, groupA: [], groupB: [], results: new Map() };
+}
+let state = defaultState();
+
+// ---------- schedule generator ----------
+// A doubles match is {a1,b1} against {a2,b2}: every team has one player of
+// each group. There are as many rounds as the larger group has players, and
+// everybody plays at most once per round (one table per match).
+//
+// Index shifting: X is the smaller group (s players), Y the larger one (L).
+// In round r the partnership i is (x_i, y_(i+r) mod L): partners move forward
+// by one place every round, so every X/Y pair is partners once. The
+// partnerships of a round are paired up by reflection i <-> (c - i) mod s,
+// i.e. the opponents move in the opposite direction. One parameter c per round
+// is chosen by a seeded random search that maximises how many different
+// opponent pairs occur (X against Y, X against X, Y against Y). If s is odd
+// one partnership rests per round; the search spreads the rests evenly.
+// Not every pair can meet within L rounds, so the smaller group repeats some
+// constellations. Same sizes and seed -> same schedule.
+const MAX_TABLES = 8;                          // matches (tables) per round
+const MAX_PLAYERS = 2 * MAX_TABLES;            // per group
+
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pairsOf(s, c) {           // reflection pairing of the partnerships 0..s-1
+  const pairs = [], fixed = [];
+  for (let i = 0; i < s; i++) {
+    const k = (((c - i) % s) + s) % s;
+    if (k === i) fixed.push(i); else if (i < k) pairs.push([i, k]);
+  }
+  for (let f = 0; f + 1 < fixed.length; f += 2) pairs.push([fixed[f], fixed[f + 1]]);
+  return { pairs, rest: fixed.length % 2 ? fixed[fixed.length - 1] : -1 };
+}
+
+function rate(s, L, cs) {
+  const cr = new Set(), xx = new Set(), yy = new Set();
+  const xRest = new Int32Array(s), yRest = new Int32Array(L);
+  for (let r = 0; r < L; r++) {
+    const { pairs, rest } = pairsOf(s, cs[r]);
+    for (const [i, k] of pairs) {
+      const yi = (i + r) % L, yk = (k + r) % L;
+      cr.add(i * L + yk); cr.add(k * L + yi);
+      xx.add(Math.min(i, k) * s + Math.max(i, k));
+      yy.add(Math.min(yi, yk) * L + Math.max(yi, yk));
+    }
+    if (rest >= 0) { xRest[rest]++; yRest[(rest + r) % L]++; }
+  }
+  const tc = s * L, tx = s * (s - 1) / 2, ty = L * (L - 1) / 2;
+  // every kind of opposition counts the same; the last term only breaks ties
+  let score = cr.size / tc + xx.size / tx + yy.size / ty + (cr.size + xx.size + yy.size) / (tc + tx + ty) * 0.01;
+  if (s % 2) {                      // rests must be spread evenly over the players
+    let dev = 0;
+    for (const v of xRest) dev += (v - L / s) * (v - L / s);
+    for (const v of yRest) dev += (v - 1) * (v - 1);
+    score -= 0.4 * dev;
+  }
+  return score;
+}
+
+function searchParams(s, L, seed) {
+  const rnd = makeRng(seed);
+  let best = null, bestScore = -Infinity;
+  const restarts = 60, steps = 40 * L;
+  for (let rs = 0; rs < restarts; rs++) {
+    const cs = Array.from({ length: L }, () => Math.floor(rnd() * s));
+    let cur = rate(s, L, cs);
+    for (let it = 0; it < steps; it++) {
+      const r = Math.floor(rnd() * L), old = cs[r];
+      if (rnd() < 0.3) {            // swap the parameters of two rounds
+        const r2 = Math.floor(rnd() * L), old2 = cs[r2];
+        cs[r] = old2; cs[r2] = old;
+        const v = rate(s, L, cs);
+        if (v >= cur) cur = v; else { cs[r] = old; cs[r2] = old2; }
+      } else {                      // or change one round's parameter
+        cs[r] = Math.floor(rnd() * s);
+        const v = rate(s, L, cs);
+        if (v >= cur) cur = v; else cs[r] = old;
+      }
+    }
+    if (cur > bestScore) { bestScore = cur; best = cs.slice(); }
+  }
+  return best;
+}
+
+// Returns rounds: array of arrays of [a1,b1,a2,b2] (group indices).
+function generateSchedule(p, q, seed) {
+  const swap = p > q, s = Math.min(p, q), L = Math.max(p, q);
+  const cs = searchParams(s, L, 7919 * p + 104729 * q + 31 * seed);
+  const rounds = [];
+  for (let r = 0; r < L; r++) {
+    const ms = pairsOf(s, cs[r]).pairs.map(([i, k]) => {
+      const yi = (i + r) % L, yk = (k + r) % L;
+      return swap ? [yi, i, yk, k] : [i, yi, k, yk];
+    });
+    ms.sort((u, v) => u[0] - v[0] || u[1] - v[1]);
+    rounds.push(ms);
+  }
+  return rounds;
+}
+
+// coverage report of a schedule
+function scheduleStats(p, q, rounds) {
+  const pc = new Set(), cr = new Set(), aa = new Set(), bb = new Set(), teams = new Set();
+  let dups = 0, matches = 0;
+  for (const ms of rounds) for (const [a1, b1, a2, b2] of ms) {
+    matches++;
+    pc.add(a1 + ',' + b1); pc.add(a2 + ',' + b2);
+    cr.add(a1 + ',' + b2); cr.add(a2 + ',' + b1);
+    aa.add(Math.min(a1, a2) + ',' + Math.max(a1, a2));
+    bb.add(Math.min(b1, b2) + ',' + Math.max(b1, b2));
+    const t1 = a1 + '.' + b1, t2 = a2 + '.' + b2, k = t1 < t2 ? t1 + '|' + t2 : t2 + '|' + t1;
+    if (teams.has(k)) dups++; else teams.add(k);
+  }
+  return {
+    rounds: rounds.length, matches, dups,
+    partner: [pc.size, p * q], cross: [cr.size, p * q],
+    aa: [aa.size, p * (p - 1) / 2], bb: [bb.size, q * (q - 1) / 2]
+  };
+}
+
+// ---------- names, plan, match keys ----------
+const teamStr = (n1, n2) => [n1, n2].sort().join(' + ');
+function matchKey(t1, t2) { return t1 < t2 ? t1 + ' | ' + t2 : t2 + ' | ' + t1; }
+
+function parseLines(text) {
+  return text.split(/\r\n|\r|\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+function listErrors(label, list) {
+  const out = [];
+  if (list.length > MAX_PLAYERS) out.push(label + ': höchstens ' + MAX_PLAYERS + ' Spielende (' + MAX_TABLES + ' Tische mit je 2 Spielenden pro Gruppe)');
+  for (const n of list) {
+    if (n.length > MAX_NAME) out.push(label + ': Name zu lang (maximal ' + MAX_NAME + ' Zeichen): ' + n.slice(0, 20) + '...');
+    if (/[|+]/.test(n)) out.push(label + ': Die Zeichen | und + sind in Namen nicht erlaubt: ' + n);
+  }
+  return out;
+}
+
+// plan = { errors, rounds: [{ matches: [{a1,b1,a2,b2,key,flipped}], rest: [names] }], keys:Set, stats }
+function makePlan(groupA, groupB, seed) {
+  const errors = [...listErrors('Gruppe A', groupA), ...listErrors('Gruppe B', groupB)];
+  const seen = new Set();
+  for (const n of [...groupA, ...groupB]) {
+    const k = n.toLowerCase();
+    if (seen.has(k) && !errors.includes('Name kommt mehrfach vor: ' + n)) errors.push('Name kommt mehrfach vor: ' + n);
+    seen.add(k);
+  }
+  if (groupA.length < 2 || groupB.length < 2) errors.push('Jede Gruppe braucht mindestens 2 Spielende.');
+  if (errors.length) return { errors, rounds: [], keys: new Set(), stats: null };
+
+  const p = groupA.length, q = groupB.length;
+  const sched = generateSchedule(p, q, seed);
+  const rounds = sched.map(ms => {
+    const used = new Set();
+    const matches = ms.map(([a1, b1, a2, b2]) => {
+      const m = { a1: groupA[a1], b1: groupB[b1], a2: groupA[a2], b2: groupB[b2] };
+      used.add(m.a1); used.add(m.a2); used.add(m.b1); used.add(m.b2);
+      const t1 = teamStr(m.a1, m.b1), t2 = teamStr(m.a2, m.b2);
+      m.key = matchKey(t1, t2); m.flipped = t1 > t2;
+      return m;
+    });
+    return { matches, rest: [...groupA, ...groupB].filter(n => !used.has(n)) };
+  });
+  const keys = new Set(rounds.flatMap(r => r.matches.map(m => m.key)));
+  return { errors, rounds, keys, stats: scheduleStats(p, q, sched) };
+}
+
+// ---------- results ----------
+// score of a displayed match: {l, r} = left team (a1+b1), right team (a2+b2)
+function getScore(match) {
+  const e = state.results.get(match.key);
+  if (!e) return { l: null, r: null };
+  return match.flipped ? { l: e.s2, r: e.s1 } : { l: e.s1, r: e.s2 };
+}
+function setScore(match, side, value) {
+  let e = state.results.get(match.key);
+  if (!e) {
+    const t1 = teamStr(match.a1, match.b1), t2 = teamStr(match.a2, match.b2);
+    e = t1 < t2 ? { t1, t2, s1: null, s2: null } : { t1: t2, t2: t1, s1: null, s2: null };
+  }
+  // side 'l' belongs to a1+b1; canonical team 1 is the smaller team string
+  const first = (side === 'l') !== match.flipped;
+  if (first) e.s1 = value; else e.s2 = value;
+  if (e.s1 === null && e.s2 === null) state.results.delete(match.key); else state.results.set(match.key, e);
+}
+const isComplete = match => { const s = getScore(match); return s.l !== null && s.r !== null; };
+const roundDone = round => round.matches.every(isComplete);
+
+// win = 1 point, draw = 0.5 point for every player of the team
+function computeStandings(plan) {
+  const rows = new Map();
+  const mk = (name, group) => ({ name, group, played: 0, wins: 0, draws: 0, losses: 0, points: 0 });
+  for (const r of plan.rounds) for (const m of r.matches) {
+    if (!rows.has(m.a1)) rows.set(m.a1, mk(m.a1, 'A'));
+    if (!rows.has(m.a2)) rows.set(m.a2, mk(m.a2, 'A'));
+    if (!rows.has(m.b1)) rows.set(m.b1, mk(m.b1, 'B'));
+    if (!rows.has(m.b2)) rows.set(m.b2, mk(m.b2, 'B'));
+  }
+  const book = (names, res) => {
+    for (const n of names) {
+      const row = rows.get(n); row.played++;
+      if (res > 0) { row.wins++; row.points += 1; } else if (res === 0) { row.draws++; row.points += 0.5; } else row.losses++;
+    }
+  };
+  for (const r of plan.rounds) for (const m of r.matches) {
+    const s = getScore(m);
+    if (s.l === null || s.r === null) continue;
+    const d = Math.sign(s.l - s.r);
+    book([m.a1, m.b1], d); book([m.a2, m.b2], -d);
+  }
+  return [...rows.values()];
+}
+
+// ---------- Markdown format ----------
+// ---
+// version: 2
+// title: Weihnachts Doppel Turnier
+// seed: 1
+// ---
+//
+// # Gruppe A
+// - Anna
+// # Gruppe B
+// - Cora
+// # Ergebnisse
+// Anna + Cora | Ben + Dirk | 6:4
+const scoreText = v => (v === null ? '' : String(v));
+
+function toMarkdown() {
+  const out = ['---', 'version: ' + STATE_VERSION, 'title: ' + state.title.replace(/[\r\n]+/g, ' ').trim(), 'seed: ' + state.seed, '---', ''];
+  out.push('# Gruppe A', '', ...state.groupA.map(n => '- ' + n), '');
+  out.push('# Gruppe B', '', ...state.groupB.map(n => '- ' + n), '');
+  out.push('# Ergebnisse', '');
+  for (const k of [...state.results.keys()].sort()) {
+    const e = state.results.get(k);
+    out.push(e.t1 + ' | ' + e.t2 + ' | ' + scoreText(e.s1) + ':' + scoreText(e.s2));
+  }
+  return out.join('\n') + '\n';
+}
+
+// Builds a fresh state; nothing is copied by key from the file.
+function fromMarkdown(text) {
+  if (text.includes('\0')) throw new Error('Keine Textdatei');
+  const lines = text.replace(/^﻿/, '').split(/\r\n|\r|\n/);
+  if (lines[0].trim() !== '---') throw new Error('Frontmatter fehlt (die erste Zeile muss --- sein)');
+  const meta = new Map();
+  let i = 1;
+  for (; i < lines.length && lines[i].trim() !== '---'; i++) {
+    if (lines[i].trim() === '') continue;
+    const m = /^([A-Za-z_-]+):[ \t]*(.*)$/.exec(lines[i]);
+    if (!m) throw new Error('Ungültige Frontmatter-Zeile ' + (i + 1));
+    meta.set(m[1].toLowerCase(), m[2].trim());
+  }
+  if (i >= lines.length) throw new Error('Frontmatter ist nicht mit --- abgeschlossen');
+  if (meta.get('version') !== String(STATE_VERSION)) throw new Error('Nicht unterstützte Version');
+  const title = meta.get('title') || '';
+  if (title.length > MAX_TITLE) throw new Error('Titel ist zu lang');
+
+  const seedText = meta.has('seed') ? meta.get('seed') : '1';
+  if (!/^\d{1,4}$/.test(seedText)) throw new Error('Ungültiger Zufallswert (0 bis ' + MAX_SEED + ')');
+  const next = defaultState();
+  next.title = title;
+  next.seed = Number(seedText);
+  let sec = null, resultLines = 0;
+  for (i++; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^#(?: |$)/.test(line)) {
+      const h = line.slice(1).trim().toLowerCase();
+      if (h === 'gruppe a') sec = 'A'; else if (h === 'gruppe b') sec = 'B'; else if (h === 'ergebnisse') sec = 'R';
+      else throw new Error('Unbekannter Abschnitt in Zeile ' + (i + 1));
+      continue;
+    }
+    if (line.trim() === '') continue;
+    if (sec === null) throw new Error('Text vor dem ersten Abschnitt (Zeile ' + (i + 1) + ')');
+    if (sec === 'A' || sec === 'B') {
+      const list = sec === 'A' ? next.groupA : next.groupB;
+      if (list.length >= MAX_LIST_LINES) throw new Error('Zu viele Namen in Gruppe ' + sec);
+      const name = line.replace(/^[-*][ \t]+/, '').replace(/\s+/g, ' ').trim();
+      if (name) list.push(name);
+      continue;
+    }
+    if (++resultLines > MAX_RESULT_LINES) throw new Error('Zu viele Ergebniszeilen');
+    const parts = line.split('|').map(s => s.trim());
+    const sc = parts.length === 3 ? /^(\d{0,3}):(\d{0,3})$/.exec(parts[2]) : null;
+    const team = s => { const n = s.split('+').map(x => x.trim()); return n.length === 2 && n[0] && n[1] ? teamStr(n[0], n[1]) : null; };
+    const ta = parts.length === 3 ? team(parts[0]) : null, tb = parts.length === 3 ? team(parts[1]) : null;
+    if (!sc || !ta || !tb) throw new Error('Ungültige Ergebniszeile ' + (i + 1) + ' (Form: Name + Name | Name + Name | 6:4)');
+    const sa = sc[1] === '' ? null : Number(sc[1]), sb = sc[2] === '' ? null : Number(sc[2]);
+    if (sa === null && sb === null) continue;
+    const e = ta < tb ? { t1: ta, t2: tb, s1: sa, s2: sb } : { t1: tb, t2: ta, s1: sb, s2: sa };
+    next.results.set(matchKey(ta, tb), e);
+  }
+  return next;
+}
+
+// ===== PURE-END =====
+
+// ---------- tiny DOM helper (no innerHTML anywhere) ----------
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) node.addEventListener(ev, fn);
+    else if (k in node) node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  node.append(...children);
+  return node;
+}
+function setStatus(msg, isError) {
+  const s = document.getElementById('status');
+  s.textContent = msg; s.className = isError ? 'error' : '';
+}
+
+// ---------- plan cache ----------
+let planCache = { id: null, plan: null };
+function getPlan() {
+  const id = state.seed + '\u0001' + state.groupA.join('\n') + '\u0001' + state.groupB.join('\n');
+  if (planCache.id !== id) planCache = { id, plan: makePlan(state.groupA, state.groupB, state.seed) };
+  return planCache.plan;
+}
+
+// ---------- autosave in the browser ----------
+let saveTimer = null;
+function changed() {                       // call after every edit
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveLocal, 300);
+}
+function saveLocal() {
+  clearTimeout(saveTimer); saveTimer = null;
+  try {
+    localStorage.setItem(STORAGE_KEY, toMarkdown());
+    setStatus('Im Browser gespeichert um ' + new Date().toLocaleTimeString('de-DE'));
+  } catch {
+    setStatus('Speichern im Browser nicht möglich (bitte Zustand herunterladen)', true);
+  }
+}
+function loadLocal() {                     // 'none' | 'restored' | 'unreadable'
+  let text;
+  try { text = localStorage.getItem(STORAGE_KEY); } catch { return 'none'; }
+  if (!text) return 'none';
+  try { state = fromMarkdown(text); return 'restored'; } catch { return 'unreadable'; }
+}
+window.addEventListener('pagehide', () => { if (saveTimer) saveLocal(); });
+
+// ---------- navigation ----------
+let active = 'setup';   // 'setup' | 'table' | round index (number)
+
+function navItems() {
+  const plan = getPlan();
+  const items = [{ id: 'setup', label: 'Einstellungen', cls: 'plain' }];
+  plan.rounds.forEach((r, i) => {
+    const done = roundDone(r);
+    items.push({ id: i, label: (done ? '✓ ' : '○ ') + 'Runde ' + (i + 1), cls: done ? 'done' : 'open' });
+  });
+  if (plan.rounds.length) items.push({ id: 'table', label: 'Tabelle', cls: 'plain' });
+  return items;
+}
+function renderNav() {
+  const nav = document.getElementById('nav');
+  const items = navItems();
+  if (active !== 'setup' && !items.some(it => it.id === active)) active = 'setup';
+  const same = nav.children.length === items.length && items.every((it, k) => nav.children[k].dataset.id === String(it.id));
+  if (!same) {      // rebuild only when the set of pages changed (keeps clicks intact)
+    nav.replaceChildren(...items.map(it => el('button', { type: 'button', on: { click: () => show(it.id) } })));
+  }
+  items.forEach((it, k) => {
+    const b = nav.children[k];
+    b.dataset.id = String(it.id);
+    b.textContent = it.label;
+    b.className = it.cls;
+    if (it.id === active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  document.getElementById('appTitle').textContent = state.title || DEFAULT_TITLE;
+}
+function show(id) { active = id; render(); }
+
+function render() {
+  renderNav();
+  const main = document.getElementById('main');
+  main.replaceChildren(active === 'setup' ? setupView() : active === 'table' ? tableView() : roundView(active));
+}
+
+// ---------- setup page ----------
+const fmtPts = v => String(v).replace('.', ',');
+
+function setupView() {
+  const info = el('div', { className: 'info' });
+  const fillInfo = () => {
+    const plan = getPlan();
+    const parts = [];
+    parts.push(el('p', {}, state.groupA.length + ' + ' + state.groupB.length + ' Spielende'));
+    if (plan.errors.length) {
+      for (const e of plan.errors) parts.push(el('p', { className: 'err' }, e));
+    } else {
+      const s = plan.stats;
+      parts.push(el('p', {}, s.rounds + ' Runden, ' + s.matches + ' Spiele, höchstens ' + Math.max(...plan.rounds.map(r => r.matches.length)) + ' Tische pro Runde'));
+      const row = (label, v) => el('p', { className: v[0] === v[1] ? '' : 'err' }, (v[0] === v[1] ? '✓ ' : '⚠ ') + label + ': ' + v[0] + ' von ' + v[1]);
+      parts.push(row('Zusammen in einem Team (A + B)', s.partner));
+      parts.push(row('Gegeneinander (A gegen B)', s.cross));
+      parts.push(row('Gegeneinander innerhalb Gruppe A', s.aa));
+      parts.push(row('Gegeneinander innerhalb Gruppe B', s.bb));
+      parts.push(el('p', { className: s.dups ? 'err' : '' }, (s.dups ? '⚠ ' : '✓ ') + 'Wiederholte Spiele: ' + s.dups));
+      if (s.partner[0] < s.partner[1] || s.cross[0] < s.cross[1] || s.aa[0] < s.aa[1] || s.bb[0] < s.bb[1]) {
+        parts.push(el('p', { className: 'muted' },
+          'Es gibt so viele Runden wie die größere Gruppe Spielende hat, und jeder spielt pro Runde höchstens einmal. ' +
+          'Dabei lässt sich nicht jede Kombination erreichen, die kleinere Gruppe wiederholt einige Konstellationen ' +
+          '(bei ungerader Gruppengröße pausiert pro Runde eine Person je Gruppe). ' +
+          'Mit einem anderen Zufallswert entsteht eine andere Variante des Spielplans.'));
+      }
+      const orphans = [...state.results.keys()].filter(k => !plan.keys.has(k));
+      if (orphans.length) {
+        parts.push(el('p', {}, orphans.length + ' eingetragene Ergebnisse gehören zu Spielen, die im aktuellen Spielplan nicht vorkommen. ',
+          el('button', { type: 'button', on: { click: () => {
+            if (!confirm(orphans.length + ' Ergebnisse entfernen?')) return;
+            for (const k of orphans) state.results.delete(k);
+            changed(); fillInfo();
+          } } }, 'Entfernen')));
+      }
+    }
+    info.replaceChildren(...parts);
+  };
+  fillInfo();
+
+  // a different seed gives a different schedule; entered results then no longer match its games
+  const applySeed = (n, input) => {
+    if (!Number.isInteger(n) || n < 0 || n > MAX_SEED || n === state.seed) { input.value = state.seed; return; }
+    if (state.results.size && !confirm('Ein anderer Zufallswert ergibt einen anderen Spielplan. Eingetragene Ergebnisse werden dann nicht mehr angezeigt ' +
+        '(sie bleiben gespeichert, bis sie entfernt werden). Fortfahren?')) { input.value = state.seed; return; }
+    state.seed = n; input.value = n;
+    setStatus('Spielplan wird berechnet ...');
+    setTimeout(() => { renderNav(); fillInfo(); setStatus(''); changed(); }, 30);
+  };
+  const seedInput = el('input', { type: 'number', min: 0, max: MAX_SEED, step: 1, className: 'score', value: state.seed,
+    'aria-label': 'Zufallswert', on: { change: e => applySeed(Number(e.target.value), e.target) } });
+  const dice = el('button', { type: 'button', on: { click: () => applySeed(Math.floor(Math.random() * (MAX_SEED + 1)), seedInput) } }, 'Neu würfeln');
+
+  const listBox = (label, key) => el('div', {},
+    el('label', {}, label),
+    el('textarea', {
+      value: state[key].join('\n'), spellcheck: false,
+      'aria-label': label,
+      on: {
+        input: e => { state[key] = parseLines(e.target.value); changed(); },
+        change: () => {                    // fires on leaving the field
+          setStatus('Spielplan wird berechnet ...');
+          setTimeout(() => { renderNav(); fillInfo(); setStatus(''); changed(); }, 30);
+        }
+      }
+    }));
+
+  return el('section', {},
+    el('h2', {}, 'Einstellungen'),
+    el('label', {}, 'Titel'),
+    el('input', { type: 'text', maxLength: MAX_TITLE, value: state.title,
+      on: { input: e => { state.title = e.target.value; document.getElementById('appTitle').textContent = state.title || DEFAULT_TITLE; changed(); } } }),
+    el('div', { className: 'cols' },
+      listBox('Gruppe A (ein Name pro Zeile)', 'groupA'),
+      listBox('Gruppe B (ein Name pro Zeile)', 'groupB')),
+    el('label', {}, 'Zufallswert (bestimmt die Variante des Spielplans)'),
+    el('div', { className: 'row' }, seedInput, dice),
+    info);
+}
+
+// ---------- round page ----------
+function roundView(idx) {
+  const round = getPlan().rounds[idx];
+  const progress = el('p', { className: 'muted' });
+  const updateProgress = () => {
+    const done = round.matches.filter(isComplete).length;
+    progress.textContent = done + ' von ' + round.matches.length + ' Ergebnissen eingetragen';
+  };
+  updateProgress();
+
+  const scoreInput = (match, side, label) => {
+    const v = getScore(match)[side];
+    return el('input', {
+      type: 'number', min: 0, max: MAX_SCORE, step: 1, className: 'score',
+      value: v === null ? '' : v, 'aria-label': label,
+      on: { input: e => {
+        const raw = e.target.value.trim();
+        const n = raw === '' ? null : Number(raw);
+        setScore(match, side, n !== null && Number.isInteger(n) && n >= 0 && n <= MAX_SCORE ? n : null);
+        updateProgress(); renderNav(); changed();
+      } }
+    });
+  };
+
+  const body = round.matches.map((m, k) => {
+    const t1 = m.a1 + ' + ' + m.b1, t2 = m.a2 + ' + ' + m.b2;
+    return el('tr', { className: 'match' },
+      el('td', {}, 'Tisch ' + (k + 1)),
+      el('td', { className: 'team' }, t1),
+      el('td', { className: 'res' }, scoreInput(m, 'l', 'Ergebnis ' + t1), ' : ', scoreInput(m, 'r', 'Ergebnis ' + t2)),
+      el('td', { className: 'team' }, t2));
+  });
+  return el('section', {},
+    el('h2', {}, 'Runde ' + (idx + 1)),
+    progress,
+    el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, 'Tisch'), el('th', {}, 'Team 1'), el('th', { style: 'text-align:center' }, 'Ergebnis'), el('th', {}, 'Team 2'))),
+      el('tbody', {}, ...body)),
+    round.rest.length ? el('p', { className: 'rest muted' }, 'Pause: ' + round.rest.join(', ')) : '');
+}
+
+// ---------- standings page ----------
+function standingsTable(rows, withGroup) {
+  const sorted = rows.slice().sort((x, y) => y.points - x.points || x.name.localeCompare(y.name, 'de'));
+  let rank = 0, prev = null;
+  const body = sorted.map((r, i) => {
+    if (r.points !== prev) { rank = i + 1; prev = r.points; }
+    const num = v => el('td', { className: 'num' }, String(v));
+    return el('tr', {}, num(rank), el('td', {}, r.name), ...(withGroup ? [el('td', {}, r.group)] : []),
+      num(r.played), num(r.wins), num(r.draws), num(r.losses), el('td', { className: 'num' }, fmtPts(r.points)));
+  });
+  const th = (t, cls) => el('th', { className: cls || '' }, t);
+  return el('table', {},
+    el('thead', {}, el('tr', {}, th('Platz', 'num'), th('Name'), ...(withGroup ? [th('Gruppe')] : []),
+      th('Spiele', 'num'), th('Siege', 'num'), th('Remis', 'num'), th('Niederlagen', 'num'), th('Punkte', 'num'))),
+    el('tbody', {}, ...body));
+}
+function tableView() {
+  const rows = computeStandings(getPlan());
+  return el('section', {},
+    el('h2', {}, 'Tabelle'),
+    el('p', { className: 'muted' }, 'Sieg = 1 Punkt, Remis = 0,5 Punkte. Es zählen nur Spiele mit vollständigem Ergebnis.'),
+    el('h3', {}, 'Alle Spielenden'), standingsTable(rows, true),
+    el('h3', {}, 'Gruppe A'), standingsTable(rows.filter(r => r.group === 'A'), false),
+    el('h3', {}, 'Gruppe B'), standingsTable(rows.filter(r => r.group === 'B'), false));
+}
+
+// ---------- download ----------
+document.getElementById('btnDownload').addEventListener('click', () => {
+  const blob = new Blob([toMarkdown()], { type: 'text/markdown' });
+  const url = URL.createObjectURL(blob);
+  const a = el('a', { href: url, download: 'weihnachts-doppel-turnier.md' });  // fixed file name
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus('Zustand heruntergeladen.');
+});
+
+// ---------- upload (overwrites the current state) ----------
+document.getElementById('btnUpload').addEventListener('click', () => document.getElementById('fileInput').click());
+document.getElementById('fileInput').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  e.target.value = '';   // allow re-selecting the same file
+  if (!file) return;
+  try {
+    if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error('Bitte eine .md-Datei wählen');
+    if (file.size > MAX_FILE_BYTES) throw new Error('Datei ist zu groß');
+    const next = fromMarkdown(await file.text());
+    setStatus('Spielplan wird berechnet ...');
+    await new Promise(res => setTimeout(res, 30));
+    state = next; active = 'setup'; render();
+    saveLocal();
+    setStatus('Zustand geladen und im Browser gespeichert.');
+  } catch (err) {
+    setStatus('Hochladen fehlgeschlagen: ' + (err && typeof err.message === 'string' ? err.message.slice(0, 100) : 'unerwarteter Fehler'), true);
+  }
+});
+
+const restored = loadLocal();
+render();
+if (restored === 'restored') setStatus('Letzter Zustand aus diesem Browser wiederhergestellt.');
+else if (restored === 'unreadable') setStatus('Gespeicherter Browser-Zustand nicht lesbar; starte leer.', true);
+</script>
+</body>
+</html>
