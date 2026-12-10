@@ -1,4 +1,4 @@
-(eine kleine Übung in spec-driven development ;-) )
+(a little exercise in spec-driven development ;-) )
 
 # Doppelturnier
 
