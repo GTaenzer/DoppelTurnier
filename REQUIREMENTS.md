@@ -1,7 +1,7 @@
 # Weihnachts Doppel Turnier: Requirements
 
 Status: 2026-12-09. Implementation: `index.html` (single file, no server needed).
-Sections 1 to 7 are requirements stated by the user. Section 8 lists decisions made during implementation that still need confirmation.
+Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions made during implementation that still need confirmation.
 
 ## 1. General
 
@@ -47,18 +47,28 @@ Sections 1 to 7 are requirements stated by the user. Section 8 lists decisions m
 - Because of that cap the smaller group has to repeat some constellations. The choice of these repeats is random, so that all players play.
 - Suggested approach (implemented): index shifting. The index of the partner and the index of the opponent are moved each round, in different directions.
 
-## 6. Results input
+## 6. Not enough tables
+
+- The setup page offers two options: 1. "Es stehen genug Tische zur Verfügung", 2. "Es stehen nur X Tische zur Verfügung" (X is an input).
+- With option 2 an additional page is added. It shows which match is played on which table. Results can be entered there as well.
+- Every round page gets a common part that shows which tables are in use (green = free, red = used).
+- Every match on a round page has a drop down selector that connects the match to a table. This calls the match. The table is reserved (red) until the result of the match is entered.
+- A match is never called twice.
+- The drop down of a match only contains the tables that are available.
+- The handling of the round pages stays the same (results can still be entered there).
+
+## 7. Results input
 
 - Each match has a result input on its round page.
 - A round counts as complete (green) when every match of the round has a result.
 
-## 7. Standings
+## 8. Standings
 
 - Points per player: win 1, draw 0.5, loss 0.
 - Three lists: all players, group A, group B.
 - The standings are always based on the results entered so far.
 
-## 8. Decisions made in the implementation (please confirm)
+## 9. Decisions made in the implementation (please confirm)
 
 - Teams are mixed pairs (one player of group A and one of group B). This is how "plays with" was interpreted.
 - A result is two numeric scores per match (0 to 999). The higher score wins, equal scores are a draw. A match counts once both scores are entered.
@@ -67,9 +77,15 @@ Sections 1 to 7 are requirements stated by the user. Section 8 lists decisions m
 - "Random" is a seeded random value ("Zufallswert", saved in the file, new variant via a button) so that the same lists always give the same schedule.
 - Group limit: 16 players per group (2 per table times 8 tables). Names: up to 40 characters, no `|` or `+`, unique across both groups.
 - Standings page is one page with three tables.
+- Tables: option 2 allows 1 to 8 tables. The call (match to table) is stored in the file in a section `# Tische` and the choice in the front matter (`tables: unlimited` or a number). Files without `tables` count as "enough tables".
+- A called match keeps its table after its result is complete (history on the page "Tische"). Until the result is complete the call can be changed or withdrawn. A complete match cannot be called.
+- If a table would be claimed by two open matches (for example after clearing a result), the latest call keeps the table.
+- Calls that belong to a table number above the current number of tables are ignored until the number is raised again.
+- The "Tische" page lists, per table, the matches that were called to it, in the order of the calls.
+- A player can be called into more than one open match at once. This is not prevented.
 - Upload accepts `.md`, `.markdown` and `.txt` files up to 1 MiB.
 
-## 9. Known limitations and open points
+## 10. Known limitations and open points
 
 - Not every opposition pair can occur within the allowed number of rounds. The setup page reports how many were reached. For example 4 + 4 players in 4 rounds: either all A against B pairs or all same group pairs can be covered, not both. Typical result for 12 + 12: all partner pairs and all same group pairs, A against B 118 of 144.
 - With an odd group size one player per group pauses per round, and not every partner pair is reached (for example 6 of 9 for 3 + 3).

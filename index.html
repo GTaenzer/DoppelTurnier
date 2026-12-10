@@ -42,6 +42,14 @@
   .match td.res { white-space:nowrap; text-align:center; }
   input.score { width:4.5rem; text-align:center; padding:.3rem; border:1px solid var(--line); border-radius:6px; font:inherit; }
   .rest { margin-top:.75rem; }
+  .radio { display:flex; align-items:center; gap:.4rem; font-weight:400; margin:.3rem 0; }
+  .chips { display:flex; flex-wrap:wrap; gap:.4rem; margin:.5rem 0; }
+  .chip { padding:.3rem .6rem; border:1px solid; border-radius:6px; font-size:.85rem; }
+  .chip small { display:block; }
+  .chip.free, .badge.free { background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok-ink); }
+  .chip.busy, .badge.busy { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad-ink); }
+  .badge { font-size:.8rem; font-weight:400; padding:.1rem .5rem; border:1px solid; border-radius:6px; }
+  select { font:inherit; padding:.3rem; border:1px solid var(--line); border-radius:6px; max-width:100%; }
   .row { display:flex; gap:.5rem; align-items:center; }
   #status { font-size:.85rem; color:var(--muted); }
   #status.error { color:#b3261e; }
@@ -79,8 +87,9 @@ const DEFAULT_TITLE = 'Weihnachts Doppel Turnier';
 // ---------- state ----------
 // groupA / groupB: arrays of names; results: Map(matchKey -> {t1, t2, s1, s2})
 // where t1/t2 are the canonical team strings and s1/s2 their scores (or null).
+// tables: null (enough tables) or the number of tables; calls: see "tables" below.
 function defaultState() {
-  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, groupA: [], groupB: [], results: new Map() };
+  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, tables: null, groupA: [], groupB: [], results: new Map(), calls: new Map() };
 }
 let state = defaultState();
 
@@ -277,6 +286,42 @@ function setScore(match, side, value) {
 const isComplete = match => { const s = getScore(match); return s.l !== null && s.r !== null; };
 const roundDone = round => round.matches.every(isComplete);
 
+// ---------- tables ----------
+// state.tables: null = enough tables, otherwise the number of tables (1..MAX_TABLES).
+// state.calls: Map(matchKey -> {t1, t2, table}) in the order the matches were called.
+// A called match occupies its table until its result is complete. A match can only
+// be called once (one entry per match) and a table can only be used by one open match.
+function tableInfo(plan) {
+  const X = state.tables, occ = new Map(), eff = new Map(), byKey = new Map();
+  plan.rounds.forEach((r, ri) => r.matches.forEach(m => byKey.set(m.key, { match: m, round: ri })));
+  if (X === null) return { X, occ, eff, byKey };
+  for (const [k, c] of [...state.calls.entries()].reverse()) {   // the latest call wins a clash
+    const hit = byKey.get(k);
+    if (!hit || c.table > X) continue;
+    if (isComplete(hit.match)) eff.set(k, c.table);
+    else if (!occ.has(c.table)) { occ.set(c.table, hit); eff.set(k, c.table); }
+  }
+  return { X, occ, eff, byKey };
+}
+function freeTables(info) {
+  const out = [];
+  for (let t = 1; t <= info.X; t++) if (!info.occ.has(t)) out.push(t);
+  return out;
+}
+// Call a match to a table (null withdraws the call). Returns false if not allowed.
+function callMatch(plan, match, table) {
+  const info = tableInfo(plan);
+  if (info.X === null || isComplete(match)) return false;
+  if (table === null) { state.calls.delete(match.key); return true; }
+  if (!Number.isInteger(table) || table < 1 || table > info.X) return false;
+  const taken = info.occ.get(table);
+  if (taken && taken.match.key !== match.key) return false;
+  const t1 = teamStr(match.a1, match.b1), t2 = teamStr(match.a2, match.b2);
+  state.calls.delete(match.key);       // delete first: a changed call moves to the end
+  state.calls.set(match.key, t1 < t2 ? { t1, t2, table } : { t1: t2, t2: t1, table });
+  return true;
+}
+
 // win = 1 point, draw = 0.5 point for every player of the team
 function computeStandings(plan) {
   const rows = new Map();
@@ -307,6 +352,7 @@ function computeStandings(plan) {
 // version: 2
 // title: Weihnachts Doppel Turnier
 // seed: 1
+// tables: unlimited   (or a number: only that many tables)
 // ---
 //
 // # Gruppe A
@@ -315,10 +361,13 @@ function computeStandings(plan) {
 // - Cora
 // # Ergebnisse
 // Anna + Cora | Ben + Dirk | 6:4
+// # Tische              (called matches: team | team | table)
+// Anna + Cora | Ben + Dirk | 3
 const scoreText = v => (v === null ? '' : String(v));
 
 function toMarkdown() {
-  const out = ['---', 'version: ' + STATE_VERSION, 'title: ' + state.title.replace(/[\r\n]+/g, ' ').trim(), 'seed: ' + state.seed, '---', ''];
+  const out = ['---', 'version: ' + STATE_VERSION, 'title: ' + state.title.replace(/[\r\n]+/g, ' ').trim(), 'seed: ' + state.seed,
+    'tables: ' + (state.tables === null ? 'unlimited' : state.tables), '---', ''];
   out.push('# Gruppe A', '', ...state.groupA.map(n => '- ' + n), '');
   out.push('# Gruppe B', '', ...state.groupB.map(n => '- ' + n), '');
   out.push('# Ergebnisse', '');
@@ -326,6 +375,8 @@ function toMarkdown() {
     const e = state.results.get(k);
     out.push(e.t1 + ' | ' + e.t2 + ' | ' + scoreText(e.s1) + ':' + scoreText(e.s2));
   }
+  out.push('', '# Tische', '');
+  for (const e of state.calls.values()) out.push(e.t1 + ' | ' + e.t2 + ' | ' + e.table);
   return out.join('\n') + '\n';
 }
 
@@ -349,15 +400,19 @@ function fromMarkdown(text) {
 
   const seedText = meta.has('seed') ? meta.get('seed') : '1';
   if (!/^\d{1,4}$/.test(seedText)) throw new Error('Ungültiger Zufallswert (0 bis ' + MAX_SEED + ')');
+  const tablesText = meta.has('tables') ? meta.get('tables').toLowerCase() : 'unlimited';
+  if (tablesText !== 'unlimited' && !(/^\d{1,2}$/.test(tablesText) && Number(tablesText) >= 1 && Number(tablesText) <= MAX_TABLES))
+    throw new Error('Ungültige Tischanzahl (1 bis ' + MAX_TABLES + ' oder unlimited)');
   const next = defaultState();
   next.title = title;
   next.seed = Number(seedText);
-  let sec = null, resultLines = 0;
+  next.tables = tablesText === 'unlimited' ? null : Number(tablesText);
+  let sec = null, sectionLines = 0;
   for (i++; i < lines.length; i++) {
     const line = lines[i];
     if (/^#(?: |$)/.test(line)) {
       const h = line.slice(1).trim().toLowerCase();
-      if (h === 'gruppe a') sec = 'A'; else if (h === 'gruppe b') sec = 'B'; else if (h === 'ergebnisse') sec = 'R';
+      if (h === 'gruppe a') sec = 'A'; else if (h === 'gruppe b') sec = 'B'; else if (h === 'ergebnisse') sec = 'R'; else if (h === 'tische') sec = 'T';
       else throw new Error('Unbekannter Abschnitt in Zeile ' + (i + 1));
       continue;
     }
@@ -370,11 +425,19 @@ function fromMarkdown(text) {
       if (name) list.push(name);
       continue;
     }
-    if (++resultLines > MAX_RESULT_LINES) throw new Error('Zu viele Ergebniszeilen');
+    if (++sectionLines > MAX_RESULT_LINES) throw new Error('Zu viele Zeilen');
     const parts = line.split('|').map(s => s.trim());
-    const sc = parts.length === 3 ? /^(\d{0,3}):(\d{0,3})$/.exec(parts[2]) : null;
     const team = s => { const n = s.split('+').map(x => x.trim()); return n.length === 2 && n[0] && n[1] ? teamStr(n[0], n[1]) : null; };
     const ta = parts.length === 3 ? team(parts[0]) : null, tb = parts.length === 3 ? team(parts[1]) : null;
+    if (sec === 'T') {
+      const tn = parts.length === 3 && /^\d{1,2}$/.test(parts[2]) ? Number(parts[2]) : 0;
+      if (!ta || !tb || tn < 1 || tn > MAX_TABLES) throw new Error('Ungültige Tischzeile ' + (i + 1) + ' (Form: Name + Name | Name + Name | 3)');
+      const k = matchKey(ta, tb);
+      next.calls.delete(k);
+      next.calls.set(k, ta < tb ? { t1: ta, t2: tb, table: tn } : { t1: tb, t2: ta, table: tn });
+      continue;
+    }
+    const sc = parts.length === 3 ? /^(\d{0,3}):(\d{0,3})$/.exec(parts[2]) : null;
     if (!sc || !ta || !tb) throw new Error('Ungültige Ergebniszeile ' + (i + 1) + ' (Form: Name + Name | Name + Name | 6:4)');
     const sa = sc[1] === '' ? null : Number(sc[1]), sb = sc[2] === '' ? null : Number(sc[2]);
     if (sa === null && sb === null) continue;
@@ -434,7 +497,7 @@ function loadLocal() {                     // 'none' | 'restored' | 'unreadable'
 window.addEventListener('pagehide', () => { if (saveTimer) saveLocal(); });
 
 // ---------- navigation ----------
-let active = 'setup';   // 'setup' | 'table' | round index (number)
+let active = 'setup';   // 'setup' | 'tables' | 'standings' | round index (number)
 
 function navItems() {
   const plan = getPlan();
@@ -443,7 +506,8 @@ function navItems() {
     const done = roundDone(r);
     items.push({ id: i, label: (done ? '✓ ' : '○ ') + 'Runde ' + (i + 1), cls: done ? 'done' : 'open' });
   });
-  if (plan.rounds.length) items.push({ id: 'table', label: 'Tabelle', cls: 'plain' });
+  if (plan.rounds.length && state.tables !== null) items.push({ id: 'tables', label: 'Tische', cls: 'plain' });
+  if (plan.rounds.length) items.push({ id: 'standings', label: 'Tabelle', cls: 'plain' });
   return items;
 }
 function renderNav() {
@@ -468,7 +532,8 @@ function show(id) { active = id; render(); }
 function render() {
   renderNav();
   const main = document.getElementById('main');
-  main.replaceChildren(active === 'setup' ? setupView() : active === 'table' ? tableView() : roundView(active));
+  main.replaceChildren(active === 'setup' ? setupView() : active === 'standings' ? standingsView()
+    : active === 'tables' ? tablesView() : roundView(active));
 }
 
 // ---------- setup page ----------
@@ -484,7 +549,13 @@ function setupView() {
       for (const e of plan.errors) parts.push(el('p', { className: 'err' }, e));
     } else {
       const s = plan.stats;
-      parts.push(el('p', {}, s.rounds + ' Runden, ' + s.matches + ' Spiele, höchstens ' + Math.max(...plan.rounds.map(r => r.matches.length)) + ' Tische pro Runde'));
+      const maxMatches = Math.max(...plan.rounds.map(r => r.matches.length));
+      parts.push(el('p', {}, s.rounds + ' Runden, ' + s.matches + ' Spiele, höchstens ' + maxMatches + ' Tische pro Runde'));
+      if (state.tables !== null) {
+        parts.push(el('p', { className: 'muted' }, state.tables >= maxMatches
+          ? 'Hinweis: ' + state.tables + ' Tische reichen für alle Spiele einer Runde.'
+          : (state.tables === 1 ? '1 Tisch' : state.tables + ' Tische') + ': Die Spiele einer Runde werden nacheinander aufgerufen (Dropdown pro Spiel, Seite "Tische").'));
+      }
       const row = (label, v) => el('p', { className: v[0] === v[1] ? '' : 'err' }, (v[0] === v[1] ? '✓ ' : '⚠ ') + label + ': ' + v[0] + ' von ' + v[1]);
       parts.push(row('Zusammen in einem Team (A + B)', s.partner));
       parts.push(row('Gegeneinander (A gegen B)', s.cross));
@@ -498,12 +569,15 @@ function setupView() {
           '(bei ungerader Gruppengröße pausiert pro Runde eine Person je Gruppe). ' +
           'Mit einem anderen Zufallswert entsteht eine andere Variante des Spielplans.'));
       }
-      const orphans = [...state.results.keys()].filter(k => !plan.keys.has(k));
-      if (orphans.length) {
-        parts.push(el('p', {}, orphans.length + ' eingetragene Ergebnisse gehören zu Spielen, die im aktuellen Spielplan nicht vorkommen. ',
+      const orphanResults = [...state.results.keys()].filter(k => !plan.keys.has(k));
+      const orphanCalls = [...state.calls.keys()].filter(k => !plan.keys.has(k));
+      if (orphanResults.length || orphanCalls.length) {
+        parts.push(el('p', {}, orphanResults.length + ' eingetragene Ergebnisse und ' + orphanCalls.length +
+          ' Tischaufrufe gehören zu Spielen, die im aktuellen Spielplan nicht vorkommen. ',
           el('button', { type: 'button', on: { click: () => {
-            if (!confirm(orphans.length + ' Ergebnisse entfernen?')) return;
-            for (const k of orphans) state.results.delete(k);
+            if (!confirm('Diese Ergebnisse und Tischaufrufe entfernen?')) return;
+            for (const k of orphanResults) state.results.delete(k);
+            for (const k of orphanCalls) state.calls.delete(k);
             changed(); fillInfo();
           } } }, 'Entfernen')));
       }
@@ -512,10 +586,10 @@ function setupView() {
   };
   fillInfo();
 
-  // a different seed gives a different schedule; entered results then no longer match its games
+  // a different seed gives a different schedule; entered results and calls then no longer match its games
   const applySeed = (n, input) => {
     if (!Number.isInteger(n) || n < 0 || n > MAX_SEED || n === state.seed) { input.value = state.seed; return; }
-    if (state.results.size && !confirm('Ein anderer Zufallswert ergibt einen anderen Spielplan. Eingetragene Ergebnisse werden dann nicht mehr angezeigt ' +
+    if ((state.results.size || state.calls.size) && !confirm('Ein anderer Zufallswert ergibt einen anderen Spielplan. Eingetragene Ergebnisse und Tischaufrufe werden dann nicht mehr angezeigt ' +
         '(sie bleiben gespeichert, bis sie entfernt werden). Fortfahren?')) { input.value = state.seed; return; }
     state.seed = n; input.value = n;
     setStatus('Spielplan wird berechnet ...');
@@ -524,6 +598,19 @@ function setupView() {
   const seedInput = el('input', { type: 'number', min: 0, max: MAX_SEED, step: 1, className: 'score', value: state.seed,
     'aria-label': 'Zufallswert', on: { change: e => applySeed(Number(e.target.value), e.target) } });
   const dice = el('button', { type: 'button', on: { click: () => applySeed(Math.floor(Math.random() * (MAX_SEED + 1)), seedInput) } }, 'Neu würfeln');
+
+  // tables: enough for a whole round, or only a limited number
+  let lastX = state.tables === null ? 4 : state.tables;
+  const applyTables = value => { state.tables = value; renderNav(); fillInfo(); changed(); };
+  const xInput = el('input', { type: 'number', min: 1, max: MAX_TABLES, step: 1, className: 'score', value: lastX,
+    disabled: state.tables === null, 'aria-label': 'Anzahl der Tische',
+    on: { change: e => {
+      const n = Math.max(1, Math.min(MAX_TABLES, parseInt(e.target.value, 10) || lastX));
+      e.target.value = n; lastX = n; applyTables(n);
+    } } });
+  const radio = (checked, onChange) => el('input', { type: 'radio', name: 'tablemode', checked, on: { change: onChange } });
+  const rEnough = radio(state.tables === null, () => { xInput.disabled = true; applyTables(null); });
+  const rLimited = radio(state.tables !== null, () => { xInput.disabled = false; applyTables(lastX); });
 
   const listBox = (label, key) => el('div', {},
     el('label', {}, label),
@@ -547,50 +634,141 @@ function setupView() {
     el('div', { className: 'cols' },
       listBox('Gruppe A (ein Name pro Zeile)', 'groupA'),
       listBox('Gruppe B (ein Name pro Zeile)', 'groupB')),
+    el('label', {}, 'Tische'),
+    el('label', { className: 'radio' }, rEnough, 'Es stehen genug Tische zur Verfügung'),
+    el('label', { className: 'radio' }, rLimited, 'Es stehen nur ', xInput, ' Tische zur Verfügung'),
     el('label', {}, 'Zufallswert (bestimmt die Variante des Spielplans)'),
     el('div', { className: 'row' }, seedInput, dice),
     info);
 }
 
+// ---------- shared pieces for round and table pages ----------
+function scoreInput(match, side, label, onChange) {
+  const v = getScore(match)[side];
+  return el('input', {
+    type: 'number', min: 0, max: MAX_SCORE, step: 1, className: 'score',
+    value: v === null ? '' : v, 'aria-label': label,
+    on: { input: e => {
+      const raw = e.target.value.trim();
+      const n = raw === '' ? null : Number(raw);
+      setScore(match, side, n !== null && Number.isInteger(n) && n >= 0 && n <= MAX_SCORE ? n : null);
+      onChange();
+    } }
+  });
+}
+const teamsText = m => m.a1 + ' + ' + m.b1 + ' : ' + m.a2 + ' + ' + m.b2;
+
+// green = free, red = occupied by a match without a complete result
+function fillStrip(box, info) {
+  box.replaceChildren(...Array.from({ length: info.X }, (_, i) => {
+    const t = i + 1, hit = info.occ.get(t);
+    return el('div', { className: 'chip ' + (hit ? 'busy' : 'free') },
+      el('strong', {}, 'Tisch ' + t + (hit ? ' belegt' : ' frei')),
+      hit ? el('small', {}, 'Runde ' + (hit.round + 1) + ': ' + teamsText(hit.match)) : '');
+  }));
+}
+// a match can be called to a free table; a called match keeps its table, changes are possible until its result is complete
+function fillSelect(sel, m, info) {
+  const cur = info.eff.has(m.key) ? info.eff.get(m.key) : null, done = isComplete(m);
+  const opt = (v, t) => el('option', { value: String(v), textContent: t });
+  const options = [cur !== null ? opt(cur, 'Tisch ' + cur) : opt('', done ? '–' : '– Tisch aufrufen –')];
+  if (!done) {
+    for (const t of freeTables(info)) if (t !== cur) options.push(opt(t, 'Tisch ' + t));
+    if (cur !== null) options.push(opt('', '– zurücknehmen –'));
+  }
+  sel.replaceChildren(...options);
+  sel.value = cur === null ? '' : String(cur);
+  sel.disabled = done;
+}
+
 // ---------- round page ----------
 function roundView(idx) {
-  const round = getPlan().rounds[idx];
+  const plan = getPlan(), round = plan.rounds[idx];
+  const limited = state.tables !== null;
   const progress = el('p', { className: 'muted' });
-  const updateProgress = () => {
+  const strip = el('div', { className: 'chips' });
+  const selects = [];
+  const refresh = () => {
     const done = round.matches.filter(isComplete).length;
     progress.textContent = done + ' von ' + round.matches.length + ' Ergebnissen eingetragen';
-  };
-  updateProgress();
-
-  const scoreInput = (match, side, label) => {
-    const v = getScore(match)[side];
-    return el('input', {
-      type: 'number', min: 0, max: MAX_SCORE, step: 1, className: 'score',
-      value: v === null ? '' : v, 'aria-label': label,
-      on: { input: e => {
-        const raw = e.target.value.trim();
-        const n = raw === '' ? null : Number(raw);
-        setScore(match, side, n !== null && Number.isInteger(n) && n >= 0 && n <= MAX_SCORE ? n : null);
-        updateProgress(); renderNav(); changed();
-      } }
-    });
+    if (!limited) return;
+    const info = tableInfo(plan);
+    fillStrip(strip, info);
+    for (const [sel, m] of selects) fillSelect(sel, m, info);
   };
 
   const body = round.matches.map((m, k) => {
     const t1 = m.a1 + ' + ' + m.b1, t2 = m.a2 + ' + ' + m.b2;
+    let first;
+    if (limited) {
+      const sel = el('select', { 'aria-label': 'Tisch für ' + t1 + ' gegen ' + t2,
+        on: { change: e => {
+          const v = e.target.value;
+          callMatch(plan, m, v === '' ? null : Number(v));
+          refresh(); changed();
+        } } });
+      selects.push([sel, m]);
+      first = el('td', {}, sel);
+    } else {
+      first = el('td', {}, 'Tisch ' + (k + 1));
+    }
+    const onScore = () => { renderNav(); refresh(); changed(); };
     return el('tr', { className: 'match' },
-      el('td', {}, 'Tisch ' + (k + 1)),
+      first,
       el('td', { className: 'team' }, t1),
-      el('td', { className: 'res' }, scoreInput(m, 'l', 'Ergebnis ' + t1), ' : ', scoreInput(m, 'r', 'Ergebnis ' + t2)),
+      el('td', { className: 'res' }, scoreInput(m, 'l', 'Ergebnis ' + t1, onScore), ' : ', scoreInput(m, 'r', 'Ergebnis ' + t2, onScore)),
       el('td', { className: 'team' }, t2));
   });
+  refresh();
   return el('section', {},
     el('h2', {}, 'Runde ' + (idx + 1)),
+    limited ? strip : '',
     progress,
     el('table', {},
-      el('thead', {}, el('tr', {}, el('th', {}, 'Tisch'), el('th', {}, 'Team 1'), el('th', { style: 'text-align:center' }, 'Ergebnis'), el('th', {}, 'Team 2'))),
+      el('thead', {}, el('tr', {}, el('th', {}, limited ? 'Tisch aufrufen' : 'Tisch'), el('th', {}, 'Team 1'), el('th', { style: 'text-align:center' }, 'Ergebnis'), el('th', {}, 'Team 2'))),
       el('tbody', {}, ...body)),
     round.rest.length ? el('p', { className: 'rest muted' }, 'Pause: ' + round.rest.join(', ')) : '');
+}
+
+// ---------- tables page (only with a limited number of tables) ----------
+function tablesView() {
+  const plan = getPlan(), info0 = tableInfo(plan);
+  const badges = [];
+  const refresh = () => {
+    const info = tableInfo(plan);
+    for (const [badge, t] of badges) {
+      const hit = info.occ.get(t);
+      badge.className = 'badge ' + (hit ? 'busy' : 'free');
+      badge.textContent = hit ? 'belegt: Runde ' + (hit.round + 1) + ', ' + teamsText(hit.match) : 'frei';
+    }
+  };
+  const onScore = () => { renderNav(); refresh(); changed(); };
+  const sections = [];
+  for (let t = 1; t <= info0.X; t++) {
+    const badge = el('span', { className: 'badge' });
+    badges.push([badge, t]);
+    const rows = [];
+    for (const k of state.calls.keys()) {            // in the order the matches were called
+      const hit = info0.byKey.get(k);
+      if (!hit || info0.eff.get(k) !== t) continue;
+      const m = hit.match, t1 = m.a1 + ' + ' + m.b1, t2 = m.a2 + ' + ' + m.b2;
+      rows.push(el('tr', { className: 'match' },
+        el('td', {}, 'Runde ' + (hit.round + 1)),
+        el('td', { className: 'team' }, t1),
+        el('td', { className: 'res' }, scoreInput(m, 'l', 'Ergebnis ' + t1, onScore), ' : ', scoreInput(m, 'r', 'Ergebnis ' + t2, onScore)),
+        el('td', { className: 'team' }, t2)));
+    }
+    sections.push(el('section', {},
+      el('h3', {}, 'Tisch ' + t + ' ', badge),
+      rows.length
+        ? el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Runde'), el('th', {}, 'Team 1'), el('th', { style: 'text-align:center' }, 'Ergebnis'), el('th', {}, 'Team 2'))),
+            el('tbody', {}, ...rows))
+        : el('p', { className: 'muted' }, 'Noch kein Spiel aufgerufen.')));
+  }
+  refresh();
+  return el('div', {},
+    el('p', { className: 'muted' }, 'Spiele werden auf den Rundenseiten einem freien Tisch zugeordnet (aufgerufen). Hier stehen die Spiele je Tisch, Ergebnisse können auch hier eingetragen werden.'),
+    ...sections);
 }
 
 // ---------- standings page ----------
@@ -609,7 +787,7 @@ function standingsTable(rows, withGroup) {
       th('Spiele', 'num'), th('Siege', 'num'), th('Remis', 'num'), th('Niederlagen', 'num'), th('Punkte', 'num'))),
     el('tbody', {}, ...body));
 }
-function tableView() {
+function standingsView() {
   const rows = computeStandings(getPlan());
   return el('section', {},
     el('h2', {}, 'Tabelle'),
