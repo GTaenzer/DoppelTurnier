@@ -1,6 +1,6 @@
 # Weihnachts Doppel Turnier: Requirements
 
-Status: 2026-12-09. Implementation: `index.html` (single file, no server needed).
+Status: 2026-12-09. Implementation: `doppelturnier.html` (single file, no server needed).
 Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions made during implementation that still need confirmation.
 
 ## 1. General
