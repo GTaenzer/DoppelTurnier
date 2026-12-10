@@ -35,7 +35,7 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - Each member of group A plays with (as partner of) each member of group B.
 - Each member of a group plays against each other member of the same group.
 - A match is never repeated in the same constellation. If constellations have to recur, the same match must not be repeated.
-- Win = 1 point, draw (remis) = 0.5 points.
+- Points per player are configurable on the setup page: "Niederlage: X Punkte", "Unentschieden: Y Punkte", "Sieg: Z Punkte". Defaults: loss 0, draw 0.5, win 1.
 - Ties in the standings are fine (no tiebreaker needed).
 
 ## 5. Rounds, tables and schedule generation
@@ -65,7 +65,7 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 
 ## 8. Standings
 
-- Points per player: win 1, draw 0.5, loss 0.
+- Points per player: loss X, draw Y, win Z (configured on the setup page, see section 4).
 - Three lists: all players, group A, group B.
 - The standings are always based on the results entered so far.
 
@@ -77,7 +77,8 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - Results belong to the two teams of a match, not to a round number, so they survive list edits as long as the match still exists.
 - "Random" is a seeded random value ("Zufallswert", saved in the file, new variant via a button) so that the same lists always give the same schedule.
 - Group limit: 16 players per group (2 per table times 8 tables). Names: up to 40 characters, no `|` or `+`, unique across both groups.
-- Standings page is one page with three tables.
+- Standings page is one page with three tables. The column and text use "Unentschieden" (formerly "Remis").
+- Points: numbers from -99 to 99 with at most 2 decimals (comma or dot). Changing them recalculates the standings at once, entered results stay untouched. In the file: front matter keys `points-loss`, `points-draw`, `points-win` (missing keys mean the defaults).
 - Tables: option 2 allows 1 to 8 tables. The call (match to table) is stored in the file in a section `# Tische` and the choice in the front matter (`tables: unlimited` or a number). Files without `tables` count as "enough tables".
 - A called match keeps its table after its result is complete (history on the page "Tische"). Until the result is complete the call can be changed or withdrawn. A complete match cannot be called.
 - If a table would be claimed by two open matches (for example after clearing a result), the latest call keeps the table.

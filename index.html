@@ -42,6 +42,8 @@
   .match td.res { white-space:nowrap; text-align:center; }
   input.score { width:4.5rem; text-align:center; padding:.3rem; border:1px solid var(--line); border-radius:6px; font:inherit; }
   .rest { margin-top:.75rem; }
+  .row.wrap { flex-wrap:wrap; gap:.4rem 1.5rem; }
+  .inline { display:flex; align-items:center; gap:.4rem; font-weight:400; margin:.3rem 0; }
   .radio { display:flex; align-items:center; gap:.4rem; font-weight:400; margin:.3rem 0; }
   .chips { display:flex; flex-wrap:wrap; gap:.4rem; margin:.5rem 0; }
   .chip { padding:.3rem .6rem; border:1px solid; border-radius:6px; font-size:.85rem; }
@@ -90,8 +92,9 @@ const DEFAULT_TITLE = 'Weihnachts Doppel Turnier';
 // groupA / groupB: arrays of names; results: Map(matchKey -> {t1, t2, s1, s2})
 // where t1/t2 are the canonical team strings and s1/s2 their scores (or null).
 // tables: null (enough tables) or the number of tables; calls: see "tables" below.
+// points: points per player for a loss, a draw and a win.
 function defaultState() {
-  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, tables: null, groupA: [], groupB: [], results: new Map(), calls: new Map() };
+  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, tables: null, points: { loss: 0, draw: 0.5, win: 1 }, groupA: [], groupB: [], results: new Map(), calls: new Map() };
 }
 let state = defaultState();
 
@@ -352,7 +355,9 @@ function computeStandings(plan) {
   const book = (names, res) => {
     for (const n of names) {
       const row = rows.get(n); row.played++;
-      if (res > 0) { row.wins++; row.points += 1; } else if (res === 0) { row.draws++; row.points += 0.5; } else row.losses++;
+      if (res > 0) { row.wins++; row.points += state.points.win; }
+      else if (res === 0) { row.draws++; row.points += state.points.draw; }
+      else { row.losses++; row.points += state.points.loss; }
     }
   };
   for (const r of plan.rounds) for (const m of r.matches) {
@@ -361,6 +366,7 @@ function computeStandings(plan) {
     const d = Math.sign(s.l - s.r);
     book([m.a1, m.b1], d); book([m.a2, m.b2], -d);
   }
+  for (const r of rows.values()) r.points = Math.round(r.points * 100) / 100;
   return [...rows.values()];
 }
 
@@ -370,6 +376,9 @@ function computeStandings(plan) {
 // title: Weihnachts Doppel Turnier
 // seed: 1
 // tables: unlimited   (or a number: only that many tables)
+// points-loss: 0
+// points-draw: 0.5
+// points-win: 1
 // ---
 //
 // # Gruppe A
@@ -380,11 +389,17 @@ function computeStandings(plan) {
 // Anna + Cora | Ben + Dirk | 6:4
 // # Tische              (called matches: team | team | table)
 // Anna + Cora | Ben + Dirk | 3
+// points: whole or decimal number (comma or dot, at most 2 decimals), -99 to 99
+function parsePoints(text) {
+  const t = String(text).trim().replace(',', '.');
+  return /^-?\d{1,2}(\.\d{1,2})?$/.test(t) ? Number(t) + 0 : null;
+}
 const scoreText = v => (v === null ? '' : String(v));
 
 function toMarkdown() {
   const out = ['---', 'version: ' + STATE_VERSION, 'title: ' + state.title.replace(/[\r\n]+/g, ' ').trim(), 'seed: ' + state.seed,
-    'tables: ' + (state.tables === null ? 'unlimited' : state.tables), '---', ''];
+    'tables: ' + (state.tables === null ? 'unlimited' : state.tables),
+    'points-loss: ' + state.points.loss, 'points-draw: ' + state.points.draw, 'points-win: ' + state.points.win, '---', ''];
   out.push('# Gruppe A', '', ...state.groupA.map(n => '- ' + n), '');
   out.push('# Gruppe B', '', ...state.groupB.map(n => '- ' + n), '');
   out.push('# Ergebnisse', '');
@@ -424,6 +439,12 @@ function fromMarkdown(text) {
   next.title = title;
   next.seed = Number(seedText);
   next.tables = tablesText === 'unlimited' ? null : Number(tablesText);
+  for (const [key, label] of [['loss', 'Niederlage'], ['draw', 'Unentschieden'], ['win', 'Sieg']]) {
+    if (!meta.has('points-' + key)) continue;
+    const n = parsePoints(meta.get('points-' + key));
+    if (n === null) throw new Error('Ungültige Punkte für ' + label + ' (-99 bis 99, höchstens 2 Nachkommastellen)');
+    next.points[key] = n;
+  }
   let sec = null, sectionLines = 0;
   for (i++; i < lines.length; i++) {
     const line = lines[i];
@@ -555,6 +576,7 @@ function render() {
 
 // ---------- setup page ----------
 const fmtPts = v => String(v).replace('.', ',');
+const pointsText = v => (v === 1 ? '1 Punkt' : fmtPts(v) + ' Punkte');
 
 function setupView() {
   const info = el('div', { className: 'info' });
@@ -629,6 +651,18 @@ function setupView() {
   const rEnough = radio(state.tables === null, () => { xInput.disabled = true; applyTables(null); });
   const rLimited = radio(state.tables !== null, () => { xInput.disabled = false; applyTables(lastX); });
 
+  // points per loss / draw / win; the standings are recalculated whenever they are shown
+  const pointsInput = (key, label) => {
+    const input = el('input', { type: 'number', min: -99, max: 99, step: 'any', className: 'score', value: state.points[key],
+      'aria-label': label + ': Punkte',
+      on: { change: e => {
+        const n = parsePoints(e.target.value);
+        if (n === null) { e.target.value = state.points[key]; return; }
+        state.points[key] = n; e.target.value = n; changed();
+      } } });
+    return el('label', { className: 'inline' }, label + ': ', input, ' Punkte');
+  };
+
   const listBox = (label, key) => el('div', {},
     el('label', {}, label),
     el('textarea', {
@@ -654,6 +688,9 @@ function setupView() {
     el('label', {}, 'Tische'),
     el('label', { className: 'radio' }, rEnough, 'Es stehen genug Tische zur Verfügung'),
     el('label', { className: 'radio' }, rLimited, 'Es stehen nur ', xInput, ' Tische zur Verfügung'),
+    el('label', {}, 'Punkte pro Spielende'),
+    el('div', { className: 'row wrap' },
+      pointsInput('loss', 'Niederlage'), pointsInput('draw', 'Unentschieden'), pointsInput('win', 'Sieg')),
     el('label', {}, 'Zufallswert (bestimmt die Variante des Spielplans)'),
     el('div', { className: 'row' }, seedInput, dice),
     info);
@@ -809,14 +846,15 @@ function standingsTable(rows, withGroup) {
   const th = (t, cls) => el('th', { className: cls || '' }, t);
   return el('table', {},
     el('thead', {}, el('tr', {}, th('Platz', 'num'), th('Name'), ...(withGroup ? [th('Gruppe')] : []),
-      th('Spiele', 'num'), th('Siege', 'num'), th('Remis', 'num'), th('Niederlagen', 'num'), th('Punkte', 'num'))),
+      th('Spiele', 'num'), th('Siege', 'num'), th('Unentschieden', 'num'), th('Niederlagen', 'num'), th('Punkte', 'num'))),
     el('tbody', {}, ...body));
 }
 function standingsView() {
   const rows = computeStandings(getPlan());
   return el('section', {},
     el('h2', {}, 'Tabelle'),
-    el('p', { className: 'muted' }, 'Sieg = 1 Punkt, Remis = 0,5 Punkte. Es zählen nur Spiele mit vollständigem Ergebnis.'),
+    el('p', { className: 'muted' }, 'Sieg = ' + pointsText(state.points.win) + ', Unentschieden = ' + pointsText(state.points.draw) +
+      ', Niederlage = ' + pointsText(state.points.loss) + '. Es zählen nur Spiele mit vollständigem Ergebnis.'),
     el('h3', {}, 'Alle Spielenden'), standingsTable(rows, true),
     el('h3', {}, 'Gruppe A'), standingsTable(rows.filter(r => r.group === 'A'), false),
     el('h3', {}, 'Gruppe B'), standingsTable(rows.filter(r => r.group === 'B'), false));
