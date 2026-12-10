@@ -15,7 +15,7 @@ Open `doppelturnier.html` in a browser (double click, `file://` is enough). Noth
 ## Features
 
 - Every team has one player of each group. Every A/B pair plays together once (even group sizes), and the schedule tries to let everybody meet as opponents. The setup page shows how many pairings were reached.
-- As many rounds as the larger group has players, everybody plays at most once per round, up to 8 tables per round (up to 16 players per group).
+- As many rounds as the larger group has players, everybody plays at most once per round, up to 16 tables per round (up to 32 players per group).
 - The schedule is reproducible. A "Zufallswert" selects another variant.
 - Limited tables: matches are called to a free table through a drop down on the round pages. A table counts as occupied until the result is entered, and a match with a player who is already playing cannot be called. An extra page "Tische" shows the matches per table.
 - Configurable points per loss, draw and win (default 0, 0.5, 1).

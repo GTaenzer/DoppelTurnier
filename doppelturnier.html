@@ -115,7 +115,7 @@ let state = defaultState();
 // one partnership rests per round; the search spreads the rests evenly.
 // Not every pair can meet within L rounds, so the smaller group repeats some
 // constellations. Same sizes and seed -> same schedule.
-const MAX_TABLES = 8;                          // matches (tables) per round
+const MAX_TABLES = 16;                         // matches (tables) per round
 const MAX_PLAYERS = 2 * MAX_TABLES;            // per group
 
 function makeRng(seed) {
@@ -164,10 +164,70 @@ function rate(s, L, cs) {
   return score;
 }
 
+// Odd s: exactly one partnership of a round has no partner (the fixed point of the reflection,
+// i = c * (s + 1) / 2 mod s). How often every player rests: x = smaller group, y = larger group.
+const restOf = (s, c) => (c * ((s + 1) / 2)) % s;
+function restCounts(s, L, cs) {
+  const xRest = new Int32Array(s), yRest = new Int32Array(L);
+  for (let r = 0; r < L; r++) {
+    const rest = restOf(s, cs[r]);
+    xRest[rest]++; yRest[(rest + r) % L]++;
+  }
+  return { xRest, yRest };
+}
+// fair = everybody plays equally often (at most one game difference)
+function isFair(s, L, cs) {
+  if (s % 2 === 0) return true;
+  const { xRest, yRest } = restCounts(s, L, cs);
+  return Math.max(...xRest) - Math.min(...xRest) <= 1 && Math.max(...yRest) === 1 && Math.min(...yRest) === 1;
+}
+// Fallback for big odd groups: first find parameters with fair rests, then improve the opposition
+// coverage without losing the fairness. u[r] = the y player that rests in round r (a permutation,
+// so every y rests exactly once), rho[r] = (u[r] - r) mod L = the x player that rests in round r
+// (must be below s, and every x rests about equally often).
+function fairSearch(s, L, seed) {
+  const rnd = makeRng(seed);
+  const cost = u => {
+    const cnt = new Int32Array(s);
+    let bad = 0;
+    for (let r = 0; r < L; r++) {
+      const rho = (((u[r] - r) % L) + L) % L;
+      if (rho >= s) bad++; else cnt[rho]++;
+    }
+    let dev = 0;
+    for (const v of cnt) dev += (v - (L - bad) / s) * (v - (L - bad) / s);
+    return 100 * bad + dev;
+  };
+  let best = null;
+  for (let attempt = 0; attempt < 200 && !best; attempt++) {
+    const u = Array.from({ length: L }, (_, i) => i);
+    for (let i = L - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [u[i], u[j]] = [u[j], u[i]]; }
+    let cur = cost(u);
+    for (let it = 0; it < 200 * L; it++) {
+      const a = Math.floor(rnd() * L), b = Math.floor(rnd() * L);
+      [u[a], u[b]] = [u[b], u[a]];
+      const v = cost(u);
+      if (v <= cur) cur = v; else [u[a], u[b]] = [u[b], u[a]];
+    }
+    const cs = u.map((y, r) => (2 * ((((y - r) % L) + L) % L)) % s);   // restOf(s, c) = rho
+    if (isFair(s, L, cs)) best = cs;
+  }
+  if (!best) return Array.from({ length: L }, (_, r) => (2 * r) % s);  // not expected: simple valid parameters
+  let cur = rate(s, L, best);
+  for (let it = 0; it < 40 * L; it++) {       // improve the coverage, keep the fairness
+    const r = Math.floor(rnd() * L), old = best[r];
+    best[r] = Math.floor(rnd() * s);
+    const v = isFair(s, L, best) ? rate(s, L, best) : -Infinity;
+    if (v >= cur) cur = v; else best[r] = old;
+  }
+  return best;
+}
+
 function searchParams(s, L, seed) {
   const rnd = makeRng(seed);
   let best = null, bestScore = -Infinity;
-  const restarts = 60, steps = 40 * L;
+  // up to 16 + 16 players: 60 restarts; more players: fewer restarts to keep the search quick
+  const restarts = Math.max(8, Math.min(60, Math.round(60 * 256 / (s * L)))), steps = 40 * L;
   for (let rs = 0; rs < restarts; rs++) {
     const cs = Array.from({ length: L }, () => Math.floor(rnd() * s));
     let cur = rate(s, L, cs);
@@ -186,7 +246,7 @@ function searchParams(s, L, seed) {
     }
     if (cur > bestScore) { bestScore = cur; best = cs.slice(); }
   }
-  return best;
+  return isFair(s, L, best) ? best : fairSearch(s, L, seed + 1);
 }
 
 // Returns rounds: array of arrays of [a1,b1,a2,b2] (group indices).

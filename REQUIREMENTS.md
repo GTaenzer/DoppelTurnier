@@ -40,8 +40,8 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 
 ## 5. Rounds, tables and schedule generation
 
-- Up to 8 tables per round. A player can only play at one table per round.
-- With 8 tables up to 16 players per group can play in each round. For the current size of 12 per group every player must be able to play in every round.
+- Up to 16 tables per round (changed from 8 on request, anybody who needs more has to invest more). A player can only play at one table per round.
+- With 16 tables up to 32 players per group can play in each round. For the current size of 12 per group every player must be able to play in every round.
 - A group size of 12 is enough for now, but it must not be hard coded as a limit.
 - The number of rounds must not exceed the size of the larger group.
 - Because of that cap the smaller group has to repeat some constellations. The choice of these repeats is random, so that all players play.
@@ -76,10 +76,10 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - File format v2 (Markdown with front matter `version`, `title`, `seed`, sections `# Gruppe A`, `# Gruppe B`, `# Ergebnisse`, result lines such as `Anna + Cora | Ben + Dirk | 6:4`). The schedule is derived from the lists and the seed, it is not stored.
 - Results belong to the two teams of a match, not to a round number, so they survive list edits as long as the match still exists.
 - "Random" is a seeded random value ("Zufallswert", saved in the file, new variant via a button) so that the same lists always give the same schedule.
-- Group limit: 16 players per group (2 per table times 8 tables). Names: up to 40 characters, no `|` or `+`, unique across both groups.
+- Group limit: 32 players per group (2 per table times 16 tables). Both limits come from one constant (`MAX_TABLES`). Names: up to 40 characters, no `|` or `+`, unique across both groups.
 - Standings page is one page with three tables. The column and text use "Unentschieden" (formerly "Remis").
 - Points: numbers from -99 to 99 with at most 2 decimals (comma or dot). Changing them recalculates the standings at once, entered results stay untouched. In the file: front matter keys `points-loss`, `points-draw`, `points-win` (missing keys mean the defaults).
-- Tables: option 2 allows 1 to 8 tables. The call (match to table) is stored in the file in a section `# Tische` and the choice in the front matter (`tables: unlimited` or a number). Files without `tables` count as "enough tables".
+- Tables: option 2 allows 1 to 16 tables. The call (match to table) is stored in the file in a section `# Tische` and the choice in the front matter (`tables: unlimited` or a number). Files without `tables` count as "enough tables".
 - A called match keeps its table after its result is complete (history on the page "Tische"). Until the result is complete the call can be changed or withdrawn. A complete match cannot be called.
 - If a table would be claimed by two open matches (for example after clearing a result), the latest call keeps the table.
 - Calls that belong to a table number above the current number of tables are ignored until the number is raised again.
@@ -92,6 +92,7 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 ## 10. Known limitations and open points
 
 - Not every opposition pair can occur within the allowed number of rounds. The setup page reports how many were reached. For example 4 + 4 players in 4 rounds: either all A against B pairs or all same group pairs can be covered, not both. Typical result for 12 + 12: all partner pairs and all same group pairs, A against B 118 of 144.
+- Large groups (up to 32 + 32): measured in Node, the schedule takes about 1 second to calculate (the setup page shows "Spielplan wird berechnet ..."). Coverage is a bit lower than for small groups, for example 32 + 32: all 1024 partner pairs, A against B 916 of 1024; 24 + 24: A against B 506 of 576 to 516 of 576 depending on the run. For odd group sizes a separate search makes sure everybody rests equally often. 192 schedules between 2 + 2 and 32 + 32 were checked for the rules in section 5.
 - With an odd group size one player per group pauses per round, and not every partner pair is reached (for example 6 of 9 for 3 + 3).
 - Not yet verified in a real browser: screens, menu colours, download and upload buttons, browser autosave. Logic was tested with Node.
 - Open question: priority between "everyone plays every round" and "every pairing at least once" (currently the former, as required in section 5).
