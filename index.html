@@ -49,6 +49,8 @@
   .chip.free, .badge.free { background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok-ink); }
   .chip.busy, .badge.busy { background:var(--bad-bg); border-color:var(--bad-line); color:var(--bad-ink); }
   .badge { font-size:.8rem; font-weight:400; padding:.1rem .5rem; border:1px solid; border-radius:6px; }
+  tr.match.blocked td { background:#eceef1; color:var(--muted); }
+  .warn { display:block; font-size:.8rem; }
   select { font:inherit; padding:.3rem; border:1px solid var(--line); border-radius:6px; max-width:100%; }
   .row { display:flex; gap:.5rem; align-items:center; }
   #status { font-size:.85rem; color:var(--muted); }
@@ -316,10 +318,25 @@ function callMatch(plan, match, table) {
   if (!Number.isInteger(table) || table < 1 || table > info.X) return false;
   const taken = info.occ.get(table);
   if (taken && taken.match.key !== match.key) return false;
+  if (playerConflicts(info, match).length) return false;       // a player is already playing
   const t1 = teamStr(match.a1, match.b1), t2 = teamStr(match.a2, match.b2);
   state.calls.delete(match.key);       // delete first: a changed call moves to the end
   state.calls.set(match.key, t1 < t2 ? { t1, t2, table } : { t1: t2, t2: t1, table });
   return true;
+}
+// Players of a match that are already playing: they are in another match that has been
+// called to a table and has no complete result yet. Such a match can not be called.
+// (Only known with a limited number of tables.)
+function playerConflicts(info, match) {
+  const out = [];
+  if (info.X === null || isComplete(match)) return out;
+  const mine = [match.a1, match.b1, match.a2, match.b2];
+  for (const [table, hit] of info.occ) {
+    if (hit.match.key === match.key) continue;
+    const other = [hit.match.a1, hit.match.b1, hit.match.a2, hit.match.b2];
+    for (const name of mine) if (other.includes(name)) out.push({ name, table, round: hit.round });
+  }
+  return out;
 }
 
 // win = 1 point, draw = 0.5 point for every player of the team
@@ -668,17 +685,18 @@ function fillStrip(box, info) {
   }));
 }
 // a match can be called to a free table; a called match keeps its table, changes are possible until its result is complete
-function fillSelect(sel, m, info) {
+function fillSelect(sel, m, info, blocked) {
   const cur = info.eff.has(m.key) ? info.eff.get(m.key) : null, done = isComplete(m);
   const opt = (v, t) => el('option', { value: String(v), textContent: t });
   const options = [cur !== null ? opt(cur, 'Tisch ' + cur) : opt('', done ? '–' : '– Tisch aufrufen –')];
-  if (!done) {
+  const locked = cur === null && blocked;      // a player of this match is already playing
+  if (!done && !locked) {
     for (const t of freeTables(info)) if (t !== cur) options.push(opt(t, 'Tisch ' + t));
     if (cur !== null) options.push(opt('', '– zurücknehmen –'));
   }
   sel.replaceChildren(...options);
   sel.value = cur === null ? '' : String(cur);
-  sel.disabled = done;
+  sel.disabled = done || locked;
 }
 
 // ---------- round page ----------
@@ -687,37 +705,44 @@ function roundView(idx) {
   const limited = state.tables !== null;
   const progress = el('p', { className: 'muted' });
   const strip = el('div', { className: 'chips' });
-  const selects = [];
+  const rows = [];
   const refresh = () => {
     const done = round.matches.filter(isComplete).length;
     progress.textContent = done + ' von ' + round.matches.length + ' Ergebnissen eingetragen';
     if (!limited) return;
     const info = tableInfo(plan);
     fillStrip(strip, info);
-    for (const [sel, m] of selects) fillSelect(sel, m, info);
+    for (const [tr, note, sel, m] of rows) {     // grey: a player of this match is already playing
+      const c = playerConflicts(info, m);
+      fillSelect(sel, m, info, c.length > 0);
+      tr.className = 'match' + (c.length ? ' blocked' : '');
+      note.textContent = c.map(x => x.name + ' spielt noch an Tisch ' + x.table + ' (Runde ' + (x.round + 1) + ')').join('; ');
+    }
   };
 
   const body = round.matches.map((m, k) => {
     const t1 = m.a1 + ' + ' + m.b1, t2 = m.a2 + ' + ' + m.b2;
-    let first;
+    let first, note = null, sel = null;
     if (limited) {
-      const sel = el('select', { 'aria-label': 'Tisch für ' + t1 + ' gegen ' + t2,
+      sel = el('select', { 'aria-label': 'Tisch für ' + t1 + ' gegen ' + t2,
         on: { change: e => {
           const v = e.target.value;
           callMatch(plan, m, v === '' ? null : Number(v));
           refresh(); changed();
         } } });
-      selects.push([sel, m]);
-      first = el('td', {}, sel);
+      note = el('small', { className: 'warn' });
+      first = el('td', {}, sel, note);
     } else {
       first = el('td', {}, 'Tisch ' + (k + 1));
     }
     const onScore = () => { renderNav(); refresh(); changed(); };
-    return el('tr', { className: 'match' },
+    const tr = el('tr', { className: 'match' },
       first,
       el('td', { className: 'team' }, t1),
       el('td', { className: 'res' }, scoreInput(m, 'l', 'Ergebnis ' + t1, onScore), ' : ', scoreInput(m, 'r', 'Ergebnis ' + t2, onScore)),
       el('td', { className: 'team' }, t2));
+    if (limited) rows.push([tr, note, sel, m]);
+    return tr;
   });
   refresh();
   return el('section', {},

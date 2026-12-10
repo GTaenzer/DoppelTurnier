@@ -56,6 +56,7 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - A match is never called twice.
 - The drop down of a match only contains the tables that are available.
 - The handling of the round pages stays the same (results can still be entered there).
+- On the round pages a match is greyed out and cannot be called if a player of this match is already playing (greying out was preferred over marking it red).
 
 ## 7. Results input
 
@@ -82,7 +83,9 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - If a table would be claimed by two open matches (for example after clearing a result), the latest call keeps the table.
 - Calls that belong to a table number above the current number of tables are ignored until the number is raised again.
 - The "Tische" page lists, per table, the matches that were called to it, in the order of the calls.
-- A player can be called into more than one open match at once. This is not prevented.
+- "Already playing" means: the player is in another match that was called to a table and has no complete result yet (in this or any other round). The greyed out match shows which player is playing at which table. Without a limited number of tables nobody is "playing", so the check only exists in that mode.
+- A greyed out match has a disabled drop down, so it cannot be called. Its result inputs stay usable. The rule is also enforced in the logic, not only in the user interface.
+- A match that is already called keeps its drop down enabled so that its call can be withdrawn, even if it ends up in a clash (for example after a result was cleared or the file was edited by hand).
 - Upload accepts `.md`, `.markdown` and `.txt` files up to 1 MiB.
 
 ## 10. Known limitations and open points
