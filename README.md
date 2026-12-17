@@ -19,6 +19,7 @@ Open `doppelturnier.html` in a browser (double click, `file://` is enough). Noth
 - The schedule is reproducible. A "Zufallswert" selects another variant.
 - Limited tables: matches are called to a free table through a drop down on the round pages. A table counts as occupied until the result is entered, and a match with a player who is already playing cannot be called. An extra page "Tische" shows the matches per table.
 - Configurable points per loss, draw and win (default 0, 0.5, 1).
+- Configurable rule for equal standings points ("Bei Gleichstand"): shared place, or the higher score difference decides and then the scored points, or the scored points decide and then the score difference. If everything is equal the place is shared.
 
 ## Saving
 
@@ -34,6 +35,7 @@ tables: unlimited
 points-loss: 0
 points-draw: 0.5
 points-win: 1
+tiebreak: shared
 ---
 
 # Gruppe A

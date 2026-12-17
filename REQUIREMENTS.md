@@ -36,7 +36,7 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - Each member of a group plays against each other member of the same group.
 - A match is never repeated in the same constellation. If constellations have to recur, the same match must not be repeated.
 - Points per player are configurable on the setup page: "Niederlage: X Punkte", "Unentschieden: Y Punkte", "Sieg: Z Punkte". Defaults: loss 0, draw 0.5, win 1.
-- Ties in the standings are fine (no tiebreaker needed).
+- Ties in the standings are fine (shared place). Since 2026-12-17 this is the default of a setting, see section 8.
 
 ## 5. Rounds, tables and schedule generation
 
@@ -68,6 +68,11 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - Points per player: loss X, draw Y, win Z (configured on the setup page, see section 4).
 - Three lists: all players, group A, group B.
 - The standings are always based on the results entered so far.
+- "Bei Gleichstand" (equal standings points) is a setting on the setup page with three options:
+  1. "Geteilter Platz" (default, as before).
+  2. "Die höhere Punktedifferenz gewinnt. Danach die gewonnenen Punkte."
+  3. "Die Anzahl der gewonnenen Punkte gewinnt. Danach die höhere Punktedifferenz."
+- If all criteria of the chosen option are equal, the place is shared, as before. The option applies to all three lists.
 
 ## 9. Decisions made in the implementation (please confirm)
 
@@ -78,6 +83,9 @@ Sections 1 to 8 are requirements stated by the user. Section 9 lists decisions m
 - "Random" is a seeded random value ("Zufallswert", saved in the file, new variant via a button) so that the same lists always give the same schedule.
 - Group limit: 32 players per group (2 per table times 16 tables). Both limits come from one constant (`MAX_TABLES`). Names: up to 40 characters, no `|` or `+`, unique across both groups.
 - Standings page is one page with three tables. The column and text use "Unentschieden" (formerly "Remis").
+- Tie break: "Punkte" in the options 2 and 3 means the scores entered for the matches (for example the 6 and the 4 of 6:4), not the standings points. "Gewonnene Punkte" = sum of the own scores of all complete matches, "Punktedifferenz" = own scores minus the scores of the opponents. Please confirm this reading.
+- Tie break places: players with identical criteria share the place and the next place is skipped (1, 1, 3). Inside a shared place the order is by name. The standings tables got two columns "Gewonnene Punkte" and "Punktedifferenz" (always shown), and a text line that names the active rule.
+- Tie break in the file: front matter key `tiebreak` with `shared`, `diff-won` or `won-diff`; a missing key means `shared`, other values are rejected on upload. The label of option 3 was written with "gewonnenen" (grammar) instead of "gewonnen".
 - Points: numbers from -99 to 99 with at most 2 decimals (comma or dot). Changing them recalculates the standings at once, entered results stay untouched. In the file: front matter keys `points-loss`, `points-draw`, `points-win` (missing keys mean the defaults).
 - Tables: option 2 allows 1 to 16 tables. The call (match to table) is stored in the file in a section `# Tische` and the choice in the front matter (`tables: unlimited` or a number). Files without `tables` count as "enough tables".
 - A called match keeps its table after its result is complete (history on the page "Tische"). Until the result is complete the call can be changed or withdrawn. A complete match cannot be called.

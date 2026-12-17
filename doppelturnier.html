@@ -99,9 +99,12 @@ const DEFAULT_TITLE = 'Weihnachts Doppel Turnier';
 // where t1/t2 are the canonical team strings and s1/s2 their scores (or null).
 // tables: null (enough tables) or the number of tables; calls: see "tables" below.
 // points: points per player for a loss, a draw and a win.
+// tiebreak: how equal standings points are resolved: 'shared' (shared place), 'diff-won' (higher score
+// difference, then more scored points) or 'won-diff' (more scored points, then higher score difference).
 function defaultState() {
-  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, tables: null, points: { loss: 0, draw: 0.5, win: 1 }, groupA: [], groupB: [], results: new Map(), calls: new Map() };
+  return { version: STATE_VERSION, title: DEFAULT_TITLE, seed: 1, tables: null, points: { loss: 0, draw: 0.5, win: 1 }, tiebreak: 'shared', groupA: [], groupB: [], results: new Map(), calls: new Map() };
 }
+const TIEBREAKS = ['shared', 'diff-won', 'won-diff'];
 let state = defaultState();
 
 // ---------- schedule generator ----------
@@ -411,16 +414,17 @@ function playerConflicts(info, match) {
 // win = 1 point, draw = 0.5 point for every player of the team
 function computeStandings(plan) {
   const rows = new Map();
-  const mk = (name, group) => ({ name, group, played: 0, wins: 0, draws: 0, losses: 0, points: 0 });
+  const mk = (name, group) => ({ name, group, played: 0, wins: 0, draws: 0, losses: 0, points: 0, scored: 0, conceded: 0, diff: 0 });
   for (const r of plan.rounds) for (const m of r.matches) {
     if (!rows.has(m.a1)) rows.set(m.a1, mk(m.a1, 'A'));
     if (!rows.has(m.a2)) rows.set(m.a2, mk(m.a2, 'A'));
     if (!rows.has(m.b1)) rows.set(m.b1, mk(m.b1, 'B'));
     if (!rows.has(m.b2)) rows.set(m.b2, mk(m.b2, 'B'));
   }
-  const book = (names, res) => {
+  const book = (names, res, own, other) => {
     for (const n of names) {
       const row = rows.get(n); row.played++;
+      row.scored += own; row.conceded += other; row.diff += own - other;
       if (res > 0) { row.wins++; row.points += state.points.win; }
       else if (res === 0) { row.draws++; row.points += state.points.draw; }
       else { row.losses++; row.points += state.points.loss; }
@@ -430,10 +434,27 @@ function computeStandings(plan) {
     const s = getScore(m);
     if (s.l === null || s.r === null) continue;
     const d = Math.sign(s.l - s.r);
-    book([m.a1, m.b1], d); book([m.a2, m.b2], -d);
+    book([m.a1, m.b1], d, s.l, s.r); book([m.a2, m.b2], -d, s.r, s.l);
   }
   for (const r of rows.values()) r.points = Math.round(r.points * 100) / 100;
   return [...rows.values()];
+}
+// Criteria in order of importance (higher is better): the standings points first, then the tie break.
+function rankKey(row, tiebreak) {
+  if (tiebreak === 'diff-won') return [row.points, row.diff, row.scored];
+  if (tiebreak === 'won-diff') return [row.points, row.scored, row.diff];
+  return [row.points];
+}
+// Sorted rows with a place: rows with identical criteria share the place (1, 1, 3, ...), by name inside it.
+function rankStandings(rows, tiebreak) {
+  const keyed = rows.map(row => ({ row, key: rankKey(row, tiebreak) }));
+  const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return b[i] - a[i]; return 0; };
+  keyed.sort((x, y) => cmp(x.key, y.key) || x.row.name.localeCompare(y.row.name, 'de'));
+  let rank = 0;
+  return keyed.map((k, i) => {
+    if (i === 0 || cmp(keyed[i - 1].key, k.key) !== 0) rank = i + 1;
+    return { row: k.row, rank };
+  });
 }
 
 // ---------- Markdown format ----------
@@ -445,6 +466,7 @@ function computeStandings(plan) {
 // points-loss: 0
 // points-draw: 0.5
 // points-win: 1
+// tiebreak: shared   (or diff-won, won-diff)
 // ---
 //
 // # Gruppe A
@@ -465,7 +487,8 @@ const scoreText = v => (v === null ? '' : String(v));
 function toMarkdown() {
   const out = ['---', 'version: ' + STATE_VERSION, 'title: ' + state.title.replace(/[\r\n]+/g, ' ').trim(), 'seed: ' + state.seed,
     'tables: ' + (state.tables === null ? 'unlimited' : state.tables),
-    'points-loss: ' + state.points.loss, 'points-draw: ' + state.points.draw, 'points-win: ' + state.points.win, '---', ''];
+    'points-loss: ' + state.points.loss, 'points-draw: ' + state.points.draw, 'points-win: ' + state.points.win,
+    'tiebreak: ' + state.tiebreak, '---', ''];
   out.push('# Gruppe A', '', ...state.groupA.map(n => '- ' + n), '');
   out.push('# Gruppe B', '', ...state.groupB.map(n => '- ' + n), '');
   out.push('# Ergebnisse', '');
@@ -510,6 +533,11 @@ function fromMarkdown(text) {
     const n = parsePoints(meta.get('points-' + key));
     if (n === null) throw new Error('Ungültige Punkte für ' + label + ' (-99 bis 99, höchstens 2 Nachkommastellen)');
     next.points[key] = n;
+  }
+  if (meta.has('tiebreak')) {
+    const t = meta.get('tiebreak');
+    if (!TIEBREAKS.includes(t)) throw new Error('Ungültige Regel bei Gleichstand (shared, diff-won oder won-diff)');
+    next.tiebreak = t;
   }
   let sec = null, sectionLines = 0;
   for (i++; i < lines.length; i++) {
@@ -717,6 +745,11 @@ function setupView() {
   const rEnough = radio(state.tables === null, () => { xInput.disabled = true; applyTables(null); });
   const rLimited = radio(state.tables !== null, () => { xInput.disabled = false; applyTables(lastX); });
 
+  // tie break of the standings (only used when the standings page is shown)
+  const tiebreakOption = (value, text) => el('label', { className: 'radio' },
+    el('input', { type: 'radio', name: 'tiebreak', value, checked: state.tiebreak === value,
+      on: { change: e => { if (e.target.checked) { state.tiebreak = value; changed(); } } } }), text);
+
   // points per loss / draw / win; the standings are recalculated whenever they are shown
   const pointsInput = (key, label) => {
     const input = el('input', { type: 'number', min: -99, max: 99, step: 'any', className: 'score', value: state.points[key],
@@ -757,6 +790,10 @@ function setupView() {
     el('label', {}, 'Punkte pro Spielende'),
     el('div', { className: 'row wrap' },
       pointsInput('loss', 'Niederlage'), pointsInput('draw', 'Unentschieden'), pointsInput('win', 'Sieg')),
+    el('label', {}, 'Bei Gleichstand (Tabelle)'),
+    tiebreakOption('shared', 'Geteilter Platz'),
+    tiebreakOption('diff-won', 'Die höhere Punktedifferenz gewinnt. Danach die gewonnenen Punkte.'),
+    tiebreakOption('won-diff', 'Die Anzahl der gewonnenen Punkte gewinnt. Danach die höhere Punktedifferenz.'),
     el('label', {}, 'Zufallswert (bestimmt die Variante des Spielplans)'),
     el('div', { className: 'row' }, seedInput, dice),
     info);
@@ -900,27 +937,33 @@ function tablesView() {
 }
 
 // ---------- standings page ----------
+const signed = v => (v > 0 ? '+' + v : String(v));
 function standingsTable(rows, withGroup) {
-  const sorted = rows.slice().sort((x, y) => y.points - x.points || x.name.localeCompare(y.name, 'de'));
-  let rank = 0, prev = null;
-  const body = sorted.map((r, i) => {
-    if (r.points !== prev) { rank = i + 1; prev = r.points; }
+  const body = rankStandings(rows, state.tiebreak).map(({ row: r, rank }) => {
     const num = v => el('td', { className: 'num' }, String(v));
     return el('tr', {}, num(rank), el('td', {}, r.name), ...(withGroup ? [el('td', {}, r.group)] : []),
-      num(r.played), num(r.wins), num(r.draws), num(r.losses), el('td', { className: 'num' }, fmtPts(r.points)));
+      num(r.played), num(r.wins), num(r.draws), num(r.losses), num(r.scored), num(signed(r.diff)),
+      el('td', { className: 'num' }, fmtPts(r.points)));
   });
   const th = (t, cls) => el('th', { className: cls || '' }, t);
   return el('table', {},
     el('thead', {}, el('tr', {}, th('Platz', 'num'), th('Name'), ...(withGroup ? [th('Gruppe')] : []),
-      th('Spiele', 'num'), th('Siege', 'num'), th('Unentschieden', 'num'), th('Niederlagen', 'num'), th('Punkte', 'num'))),
+      th('Spiele', 'num'), th('Siege', 'num'), th('Unentschieden', 'num'), th('Niederlagen', 'num'),
+      th('Gewonnene Punkte', 'num'), th('Punktedifferenz', 'num'), th('Punkte', 'num'))),
     el('tbody', {}, ...body));
 }
+const tiebreakText = t => (t === 'diff-won'
+  ? 'Bei Gleichstand entscheidet die höhere Punktedifferenz, danach die Anzahl der gewonnenen Punkte. Sind auch diese gleich, ist der Platz geteilt.'
+  : t === 'won-diff'
+    ? 'Bei Gleichstand entscheidet die Anzahl der gewonnenen Punkte, danach die höhere Punktedifferenz. Sind auch diese gleich, ist der Platz geteilt.'
+    : 'Bei Gleichstand ist der Platz geteilt.');
 function standingsView() {
   const rows = computeStandings(getPlan());
   return el('section', {},
     el('h2', {}, 'Tabelle'),
     el('p', { className: 'muted' }, 'Sieg = ' + pointsText(state.points.win) + ', Unentschieden = ' + pointsText(state.points.draw) +
       ', Niederlage = ' + pointsText(state.points.loss) + '. Es zählen nur Spiele mit vollständigem Ergebnis.'),
+    el('p', { className: 'muted' }, tiebreakText(state.tiebreak) + ' Gewonnene Punkte sind die in den Spielen erzielten Punkte, die Punktedifferenz ist erzielt minus kassiert.'),
     el('h3', {}, 'Alle Spielenden'), standingsTable(rows, true),
     el('h3', {}, 'Gruppe A'), standingsTable(rows.filter(r => r.group === 'A'), false),
     el('h3', {}, 'Gruppe B'), standingsTable(rows.filter(r => r.group === 'B'), false));
